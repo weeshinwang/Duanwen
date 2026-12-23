@@ -48,6 +48,12 @@ impl PackageResources {
         id
     }
 
+    pub fn alloc_img_id(&mut self) -> u32 {
+        let id = self.next_img_id;
+        self.next_img_id += 1;
+        id
+    }
+
     pub fn register_extension(&mut self, ext: &str) {
         let lower = ext.to_ascii_lowercase();
         if !lower.is_empty() && !self.extensions.contains(&lower) {

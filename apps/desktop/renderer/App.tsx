@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AttachmentsPanel } from './components/AttachmentsPanel';
 import { LayoutPanel } from './components/LayoutPanel';
 import { OutlinePanel } from './components/OutlinePanel';
 import { ReviewPanel } from './components/ReviewPanel';
@@ -16,6 +17,7 @@ import {
 } from './history';
 import { paperClassForRole } from './roles';
 import type {
+  AttachmentItem,
   BlockRole,
   BodyBlock,
   EnvInspectResult,
@@ -81,7 +83,7 @@ function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNo
   return nodes;
 }
 
-type LeftTab = 'import' | 'outline' | 'review' | 'layout';
+type LeftTab = 'import' | 'outline' | 'review' | 'layout' | 'attachments';
 type StatusTone = 'idle' | 'ok' | 'error';
 
 export function App() {
@@ -218,6 +220,103 @@ export function App() {
       setBusyLabel(null);
     }
   }, [api, ir, commitIrChange]);
+
+  const handleChangePackageMode = useCallback(
+    (mode: 'merged_single_doc' | 'main_doc_plus_renamed_folder' | 'main_doc_plus_zip') => {
+      if (!ir) return;
+      commitIrChange({
+        ...ir,
+        exportOptions: {
+          packageMode: mode,
+          emitNativeNumbering: ir.exportOptions?.emitNativeNumbering ?? false,
+          generatePdf: ir.exportOptions?.generatePdf ?? false,
+          comEnginePriority: ir.exportOptions?.comEnginePriority ?? comEnginePriority,
+        },
+      });
+    },
+    [ir, comEnginePriority, commitIrChange],
+  );
+
+  const handleAddAttachment = useCallback(async () => {
+    if (!api?.pickAttachmentFile || !api?.addAttachment || !ir) return;
+    const filePath = await api.pickAttachmentFile();
+    if (!filePath) return;
+    setBusyLabel('正在解析并载入附件…');
+    try {
+      const res = await api.addAttachment(ir, filePath, sessionDir);
+      commitIrChange(res.ir);
+      if (res.sessionDir) {
+        setSessionDir(res.sessionDir);
+      }
+      setStatusTone(res.diagnostics.length > 0 ? 'error' : 'ok');
+      setStatusMessage(
+        res.diagnostics.length > 0
+          ? res.diagnostics[0].message
+          : `已添加附件「${res.item.title}」并同步正文附件说明`,
+      );
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '添加附件失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }, [api, ir, sessionDir, commitIrChange]);
+
+  const syncAttachmentsWithDaemon = useCallback(
+    async (nextIr: OfficialDocumentIR) => {
+      if (api?.syncAttachments) {
+        try {
+          const res = await api.syncAttachments(nextIr);
+          commitIrChange(res.ir);
+          return;
+        } catch {
+          // Fallback to local commit
+        }
+      }
+      commitIrChange(nextIr);
+    },
+    [api, commitIrChange],
+  );
+
+  const handleUpdateAttachment = useCallback(
+    (id: string, patch: Partial<AttachmentItem>) => {
+      if (!ir) return;
+      const nextAtts = (ir.attachments ?? []).map((a) => (a.id === id ? { ...a, ...patch } : a));
+      const nextIr: OfficialDocumentIR = { ...ir, attachments: nextAtts };
+      if (patch.title !== undefined) {
+        void syncAttachmentsWithDaemon(nextIr);
+      } else {
+        commitIrChange(nextIr);
+      }
+    },
+    [ir, commitIrChange, syncAttachmentsWithDaemon],
+  );
+
+  const handleMoveAttachment = useCallback(
+    (id: string, dir: 'up' | 'down') => {
+      if (!ir) return;
+      const list = [...(ir.attachments ?? [])];
+      const idx = list.findIndex((a) => a.id === id);
+      if (idx === -1) return;
+      const target = dir === 'up' ? idx - 1 : idx + 1;
+      if (target < 0 || target >= list.length) return;
+      [list[idx], list[target]] = [list[target], list[idx]];
+      const reindexed = list.map((a, i) => ({ ...a, orderIndex: i + 1 }));
+      void syncAttachmentsWithDaemon({ ...ir, attachments: reindexed });
+    },
+    [ir, syncAttachmentsWithDaemon],
+  );
+
+  const handleRemoveAttachment = useCallback(
+    (id: string) => {
+      if (!ir) return;
+      const reindexed = (ir.attachments ?? [])
+        .filter((a) => a.id !== id)
+        .map((a, i) => ({ ...a, orderIndex: i + 1 }));
+      void syncAttachmentsWithDaemon({ ...ir, attachments: reindexed });
+    },
+    [ir, syncAttachmentsWithDaemon],
+  );
 
   const handleToggleNativeNumbering = useCallback(
     (enabled: boolean) => {
@@ -605,8 +704,13 @@ export function App() {
         );
       } else {
         setStatusTone('ok');
+        const pkgNote = res.packageArtifactPath ? ' · 已生成交付附件包' : '';
+        const warnNote =
+          res.attachmentWarnings && res.attachmentWarnings.length > 0
+            ? `（提示：${res.attachmentWarnings[0]}）`
+            : '';
         setStatusMessage(
-          `导出成功（内容零增删校验通过：${r.visibleCharCount} 字、${r.verifiedTables} 表、${r.verifiedImages} 图、${r.verifiedFormulas} 公式）`,
+          `导出成功${pkgNote}（内容零增删校验通过：${r.visibleCharCount} 字、${r.verifiedTables} 表、${r.verifiedImages} 图、${r.verifiedFormulas} 公式）${warnNote}`,
         );
       }
     } catch (err) {
@@ -845,7 +949,7 @@ export function App() {
           <div
             role="tablist"
             aria-label="左侧控制栏"
-            className="grid grid-cols-4 border-b border-[#CBD5E1]"
+            className="grid grid-cols-5 border-b border-[#CBD5E1]"
           >
             <button
               type="button"
@@ -905,6 +1009,19 @@ export function App() {
               }`}
             >
               版式
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leftTab === 'attachments'}
+              onClick={() => setLeftTab('attachments')}
+              className={`py-2.5 text-xs font-medium ${
+                leftTab === 'attachments'
+                  ? 'border-b-2 border-[#B91C1C] text-[#B91C1C]'
+                  : 'text-[#334155] hover:bg-[#FAF9F6]'
+              }`}
+            >
+              附件
             </button>
           </div>
 
@@ -986,6 +1103,18 @@ export function App() {
                 onToggleFooterStamp={handleToggleFooterStamp}
                 onUpdateFooterStamp={handleUpdateFooterStamp}
                 onMoveFooterStamp={handleMoveFooterStamp}
+              />
+            )}
+
+            {leftTab === 'attachments' && (
+              <AttachmentsPanel
+                ir={ir}
+                disabled={Boolean(busyLabel)}
+                onAddAttachment={() => void handleAddAttachment()}
+                onUpdateAttachment={handleUpdateAttachment}
+                onMoveAttachment={handleMoveAttachment}
+                onRemoveAttachment={handleRemoveAttachment}
+                onChangePackageMode={handleChangePackageMode}
               />
             )}
           </div>

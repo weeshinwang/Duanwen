@@ -225,6 +225,35 @@ function registerIpcHandlers(): void {
     });
   });
 
+  ipcMain.handle('duanwen:pick-attachment-file', async () => {
+    const res = await dialog.showOpenDialog({
+      title: '选择附件文件',
+      properties: ['openFile'],
+      filters: [
+        { name: '常用附件（表格 / 图片 / 文档）', extensions: ['xlsx', 'xls', 'png', 'jpg', 'jpeg', 'docx', 'pdf'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return null;
+    }
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle(
+    'duanwen:add-attachment',
+    (_event, ir: unknown, filePath: string, sessionDir?: string) =>
+      daemon.call('attachment.add', {
+        ir,
+        filePath,
+        sessionDir: sessionDir || path.join(currentSessionDir, crypto.randomUUID()),
+      }),
+  );
+
+  ipcMain.handle('duanwen:sync-attachments', (_event, ir: unknown) =>
+    daemon.call('attachment.sync', { ir }),
+  );
+
   ipcMain.handle('duanwen:preview-pages', (_event, ir: unknown, sessionDir?: string) =>
     daemon.call('doc.preview_pages', {
       ir,

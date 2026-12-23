@@ -1,16 +1,19 @@
+pub mod attachments_render;
 pub mod elements;
 mod parts;
 
 use crate::integrity::{verify_exported_docx, IntegrityReport, IntegrityViolation};
 use crate::ir::{BlockRole, BodyBlock, FooterStampBlock, HeaderBlock, OfficialDocumentIR, TextBlock};
+use crate::ooxml::attachments_render::{
+    attachment_heading_text, compute_expected_fingerprint_with_attachments,
+    render_attachment_image_xml, PreparedAttachment, PreparedAttachmentContent,
+};
 use crate::ooxml::elements::{
     render_embedded_formula, render_embedded_image, render_embedded_table, render_raw_passthrough,
-    split_text_by_spans, PackageResources,
+    split_text_by_spans, ExtraRel, PackageResources,
 };
 use crate::profile::{get_builtin_profile, ProfileError, RegulationProfile};
-use crate::review::{
-    expected_fingerprint_for_export, footer_stamp_rendered_lines, header_block_rendered_lines,
-};
+use crate::review::{footer_stamp_rendered_lines, header_block_rendered_lines};
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::Writer;
 use std::fs::File;
@@ -60,6 +63,17 @@ pub fn export_docx_guarded_with_profile(
     session_dir: Option<&Path>,
     output_path: &Path,
 ) -> Result<IntegrityReport, ExportError> {
+    export_docx_guarded_with_attachments(ir, profile, session_dir, &[], output_path)
+}
+
+/// 支持合并模式附件分节（含横向 90° 页码框）的阶段 6 + 6.5 原子导出
+pub fn export_docx_guarded_with_attachments(
+    ir: &OfficialDocumentIR,
+    profile: &RegulationProfile,
+    session_dir: Option<&Path>,
+    attachments: &[PreparedAttachment],
+    output_path: &Path,
+) -> Result<IntegrityReport, ExportError> {
     let parent_dir = output_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -67,14 +81,15 @@ pub fn export_docx_guarded_with_profile(
     std::fs::create_dir_all(parent_dir)?;
 
     let temp_path = parent_dir.join(format!(".duanwen_tmp_{}.docx", Uuid::new_v4()));
-    let write_res = write_docx_file(ir, profile, session_dir, &temp_path);
+    let write_res = write_docx_file_with_attachments(ir, profile, session_dir, attachments, &temp_path);
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&temp_path);
         return Err(err);
     }
 
-    let expected = expected_fingerprint_for_export(ir);
-    match verify_exported_docx(&expected, &temp_path, &[]) {
+    let (expected, new_img_hashes) =
+        compute_expected_fingerprint_with_attachments(ir, session_dir, attachments);
+    match verify_exported_docx(&expected, &temp_path, &new_img_hashes) {
         Ok(report) => {
             if output_path.exists() {
                 let _ = std::fs::remove_file(output_path);
@@ -98,9 +113,59 @@ pub fn write_docx_file(
     session_dir: Option<&Path>,
     dest_path: &Path,
 ) -> Result<(), ExportError> {
+    write_docx_file_with_attachments(ir, profile, session_dir, &[], dest_path)
+}
+
+pub fn write_docx_file_with_attachments(
+    ir: &OfficialDocumentIR,
+    profile: &RegulationProfile,
+    session_dir: Option<&Path>,
+    attachments: &[PreparedAttachment],
+    dest_path: &Path,
+) -> Result<(), ExportError> {
     let include_numbering = ir.export_options.emit_native_numbering;
     let mut resources = PackageResources::new(if include_numbering { 6 } else { 5 });
-    let (document_xml, section_count) = build_document_xml(ir, profile, session_dir, &mut resources)?;
+
+    let mut extra_footer_parts = Vec::new();
+    let mut rotated_rids: Option<(String, String)> = None;
+    if attachments.iter().any(|a| a.landscape && a.use_rotated_90_margin) {
+        let odd_rid = resources.alloc_rid();
+        let even_rid = resources.alloc_rid();
+        resources.extra_files.push((
+            "word/footer_land_odd.xml".to_string(),
+            parts::rotated_90_landscape_footer_xml(profile, false).into_bytes(),
+        ));
+        resources.extra_files.push((
+            "word/footer_land_even.xml".to_string(),
+            parts::rotated_90_landscape_footer_xml(profile, true).into_bytes(),
+        ));
+        resources.extra_rels.push(ExtraRel {
+            id: odd_rid.clone(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
+                .to_string(),
+            target: "footer_land_odd.xml".to_string(),
+            target_mode: None,
+        });
+        resources.extra_rels.push(ExtraRel {
+            id: even_rid.clone(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
+                .to_string(),
+            target: "footer_land_even.xml".to_string(),
+            target_mode: None,
+        });
+        extra_footer_parts.push("word/footer_land_odd.xml".to_string());
+        extra_footer_parts.push("word/footer_land_even.xml".to_string());
+        rotated_rids = Some((odd_rid, even_rid));
+    }
+
+    let (document_xml, section_count) = build_document_xml(
+        ir,
+        profile,
+        session_dir,
+        attachments,
+        rotated_rids.as_ref(),
+        &mut resources,
+    )?;
 
     let file = File::create(dest_path)?;
     let mut zip = ZipWriter::new(file);
@@ -109,7 +174,7 @@ pub fn write_docx_file(
     let entries: [(&str, String); 7] = [
         (
             "[Content_Types].xml",
-            parts::content_types_xml(&resources.extensions, include_numbering),
+            parts::content_types_xml(&resources.extensions, include_numbering, &extra_footer_parts),
         ),
         ("_rels/.rels", parts::root_rels_xml()),
         (
@@ -146,6 +211,8 @@ fn build_document_xml(
     ir: &OfficialDocumentIR,
     profile: &RegulationProfile,
     session_dir: Option<&Path>,
+    attachments: &[PreparedAttachment],
+    rotated_rids: Option<&(String, String)>,
     resources: &mut PackageResources,
 ) -> Result<(String, u32), ExportError> {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
@@ -215,7 +282,52 @@ fn build_document_xml(
         }
     }
 
-    write_sect_pr(&mut writer, profile, false)?;
+    if attachments.is_empty() {
+        write_sect_pr(&mut writer, profile, false, false, None)?;
+    } else {
+        // 结束正文纵向节并强制下一页分节进入附件
+        write_inline_section_break(&mut writer, profile, false, None)?;
+
+        let att_count = attachments.len();
+        for (att_idx, att) in attachments.iter().enumerate() {
+            let heading = attachment_heading_text(att);
+            write_simple_styled_para(
+                &mut writer,
+                &heading,
+                "left",
+                "黑体",
+                &profile.latin_font,
+                "32",
+                None,
+                None,
+                None,
+            )?;
+
+            match &att.content {
+                PreparedAttachmentContent::NativeWordTable { table_xml, .. } => {
+                    writer.get_mut().write_all(table_xml.as_bytes())?;
+                }
+                PreparedAttachmentContent::Images(imgs) => {
+                    for img in imgs {
+                        let raw = render_attachment_image_xml(img, att.landscape, resources);
+                        writer.get_mut().write_all(raw.as_bytes())?;
+                    }
+                }
+            }
+
+            let footer_override = if att.landscape && att.use_rotated_90_margin {
+                rotated_rids
+            } else {
+                None
+            };
+            let is_last = att_idx + 1 == att_count;
+            if is_last {
+                write_sect_pr(&mut writer, profile, true, att.landscape, footer_override)?;
+            } else {
+                write_inline_section_break(&mut writer, profile, att.landscape, footer_override)?;
+            }
+        }
+    }
 
     writer
         .write_event(Event::End(BytesEnd::new("w:body")))
@@ -302,19 +414,7 @@ fn write_footer_stamp(
     }
 
     if footer.insert_section_break_after && has_following_blocks {
-        writer
-            .write_event(Event::Start(BytesStart::new("w:p")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-        writer
-            .write_event(Event::Start(BytesStart::new("w:pPr")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-        write_sect_pr(writer, profile, true)?;
-        writer
-            .write_event(Event::End(BytesEnd::new("w:pPr")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-        writer
-            .write_event(Event::End(BytesEnd::new("w:p")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
+        write_inline_section_break(writer, profile, false, None)?;
     }
     Ok(())
 }
@@ -692,18 +792,47 @@ fn cm_to_twips(cm: f64) -> u32 {
     (cm * 566.929_133_858).round() as u32
 }
 
+fn write_inline_section_break(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    profile: &RegulationProfile,
+    landscape: bool,
+    rotated_footer_rids: Option<&(String, String)>,
+) -> Result<(), ExportError> {
+    writer
+        .write_event(Event::Start(BytesStart::new("w:p")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::Start(BytesStart::new("w:pPr")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    write_sect_pr(writer, profile, true, landscape, rotated_footer_rids)?;
+    writer
+        .write_event(Event::End(BytesEnd::new("w:pPr")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::End(BytesEnd::new("w:p")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    Ok(())
+}
+
 fn write_sect_pr(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     profile: &RegulationProfile,
     is_next_page_break: bool,
+    landscape: bool,
+    rotated_footer_rids: Option<&(String, String)>,
 ) -> Result<(), ExportError> {
     writer
         .write_event(Event::Start(BytesStart::new("w:sectPr")))
         .map_err(|e| ExportError::Xml(e.to_string()))?;
 
+    let (odd_rid, even_rid) = match rotated_footer_rids {
+        Some((odd, even)) => (odd.as_str(), even.as_str()),
+        None => ("rId2", "rId3"),
+    };
+
     let mut f_default = BytesStart::new("w:footerReference");
     f_default.push_attribute(("w:type", "default"));
-    f_default.push_attribute(("r:id", "rId2"));
+    f_default.push_attribute(("r:id", odd_rid));
     writer
         .write_event(Event::Empty(f_default))
         .map_err(|e| ExportError::Xml(e.to_string()))?;
@@ -711,7 +840,7 @@ fn write_sect_pr(
     if profile.page_number.mirror_odd_even_outer {
         let mut f_even = BytesStart::new("w:footerReference");
         f_even.push_attribute(("w:type", "even"));
-        f_even.push_attribute(("r:id", "rId3"));
+        f_even.push_attribute(("r:id", even_rid));
         writer
             .write_event(Event::Empty(f_even))
             .map_err(|e| ExportError::Xml(e.to_string()))?;
@@ -726,16 +855,37 @@ fn write_sect_pr(
     }
 
     let mut pg_sz = BytesStart::new("w:pgSz");
-    pg_sz.push_attribute(("w:w", "11906"));
-    pg_sz.push_attribute(("w:h", "16838"));
+    if landscape {
+        pg_sz.push_attribute(("w:w", "16838"));
+        pg_sz.push_attribute(("w:h", "11906"));
+        pg_sz.push_attribute(("w:orient", "landscape"));
+    } else {
+        pg_sz.push_attribute(("w:w", "11906"));
+        pg_sz.push_attribute(("w:h", "16838"));
+    }
     writer
         .write_event(Event::Empty(pg_sz))
         .map_err(|e| ExportError::Xml(e.to_string()))?;
 
-    let top = cm_to_twips(profile.page.margins_cm.top).to_string();
-    let bottom = cm_to_twips(profile.page.margins_cm.bottom).to_string();
-    let left = cm_to_twips(profile.page.margins_cm.left).to_string();
-    let right = cm_to_twips(profile.page.margins_cm.right).to_string();
+    let (top_cm, bottom_cm, left_cm, right_cm) = if landscape {
+        (
+            profile.page.margins_cm.left,
+            profile.page.margins_cm.right,
+            profile.page.margins_cm.bottom,
+            profile.page.margins_cm.top,
+        )
+    } else {
+        (
+            profile.page.margins_cm.top,
+            profile.page.margins_cm.bottom,
+            profile.page.margins_cm.left,
+            profile.page.margins_cm.right,
+        )
+    };
+    let top = cm_to_twips(top_cm).to_string();
+    let bottom = cm_to_twips(bottom_cm).to_string();
+    let left = cm_to_twips(left_cm).to_string();
+    let right = cm_to_twips(right_cm).to_string();
     let footer = cm_to_twips(profile.page.footer_distance_cm).to_string();
 
     let mut pg_mar = BytesStart::new("w:pgMar");

@@ -263,6 +263,15 @@ pub enum ReviewFixStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExcelAttachmentMeta {
+    pub selected_sheets: Vec<String>,
+    pub max_cols: usize,
+    pub has_charts_or_drawings: bool,
+    pub has_uncached_formulas: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AttachmentItem {
     pub id: String,
     pub order_index: u32,
@@ -271,6 +280,8 @@ pub struct AttachmentItem {
     pub asset_path: String,
     pub embed_mode: AttachmentEmbedMode,
     pub orientation: PageOrientation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excel_meta: Option<ExcelAttachmentMeta>,
     pub landscape_page_number_mode: LandscapePageNumberMode,
 }
 

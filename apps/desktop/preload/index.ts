@@ -26,6 +26,10 @@ const duanwenApi = {
   restoreAutosave: () => ipcRenderer.invoke('duanwen:restore-autosave'),
   discardAutosave: () => ipcRenderer.invoke('duanwen:discard-autosave'),
   setIncognito: (enabled: boolean) => ipcRenderer.invoke('duanwen:set-incognito', enabled),
+  pickAttachmentFile: () => ipcRenderer.invoke('duanwen:pick-attachment-file'),
+  addAttachment: (ir: unknown, filePath: string, sessionDir?: string) =>
+    ipcRenderer.invoke('duanwen:add-attachment', ir, filePath, sessionDir),
+  syncAttachments: (ir: unknown) => ipcRenderer.invoke('duanwen:sync-attachments', ir),
   previewPages: (ir: unknown, sessionDir?: string) =>
     ipcRenderer.invoke('duanwen:preview-pages', ir, sessionDir),
   exportDocx: (ir: unknown, defaultFileName?: string, sessionDir?: string) =>

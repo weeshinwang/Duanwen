@@ -138,6 +138,25 @@ export interface ReviewFix {
   status: 'pending' | 'accepted' | 'ignored';
 }
 
+export interface ExcelAttachmentMeta {
+  selectedSheets: string[];
+  maxCols: number;
+  hasChartsOrDrawings: boolean;
+  hasUncachedFormulas: boolean;
+}
+
+export interface AttachmentItem {
+  id: string;
+  orderIndex: number;
+  title: string;
+  fileType: string;
+  assetPath: string;
+  embedMode: 'native_word_table' | 'com_hd_image' | 'standalone_renamed_file';
+  orientation: 'auto' | 'portrait' | 'landscape';
+  excelMeta?: ExcelAttachmentMeta | null;
+  landscapePageNumberMode: 'profile_default' | 'gbt_rotated_90_margin' | 'standard_bottom_outer';
+}
+
 export interface OfficialDocumentIR {
   schemaVersion: string;
   docId: string;
@@ -146,6 +165,7 @@ export interface OfficialDocumentIR {
   userExplicitEditsCount: number;
   headerBlock?: HeaderBlock;
   bodyBlocks: BodyBlock[];
+  attachments?: AttachmentItem[];
   reviewFixes?: ReviewFix[];
   exportOptions?: ExportOptions;
 }
@@ -194,6 +214,8 @@ export interface ExportResult {
   integrityReport: IntegrityReport;
   pdf?: PdfExportMeta | null;
   pdfDegradedWarning?: string | null;
+  packageArtifactPath?: string | null;
+  attachmentWarnings?: string[];
 }
 
 export interface FontCheckItem {
@@ -241,6 +263,18 @@ export interface DuanwenApi {
   restoreAutosave?(): Promise<IngestResult | null>;
   discardAutosave?(): Promise<{ discarded: boolean }>;
   setIncognito?(enabled: boolean): Promise<{ incognito: boolean }>;
+  pickAttachmentFile?(): Promise<string | null>;
+  addAttachment?(
+    ir: OfficialDocumentIR,
+    filePath: string,
+    sessionDir?: string,
+  ): Promise<{
+    ir: OfficialDocumentIR;
+    sessionDir?: string;
+    item: AttachmentItem;
+    diagnostics: BlockDiagnostic[];
+  }>;
+  syncAttachments?(ir: OfficialDocumentIR): Promise<{ ir: OfficialDocumentIR }>;
   previewPages?(ir: OfficialDocumentIR, sessionDir?: string): Promise<PreviewPagesResult>;
   exportDocx(
     ir: OfficialDocumentIR,

@@ -1,7 +1,11 @@
 use crate::ooxml::elements::ExtraRel;
 use crate::profile::RegulationProfile;
 
-pub fn content_types_xml(extra_extensions: &[String], include_numbering: bool) -> String {
+pub fn content_types_xml(
+    extra_extensions: &[String],
+    include_numbering: bool,
+    extra_footer_parts: &[String],
+) -> String {
     let mut defaults = String::from(
         r#"  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>"#,
@@ -29,6 +33,13 @@ pub fn content_types_xml(extra_extensions: &[String], include_numbering: bool) -
         ""
     };
 
+    let mut extra_overrides = String::new();
+    for part in extra_footer_parts {
+        extra_overrides.push_str(&format!(
+            "\n  <Override PartName=\"/{part}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>"
+        ));
+    }
+
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -37,7 +48,7 @@ pub fn content_types_xml(extra_extensions: &[String], include_numbering: bool) -
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
   <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
-  <Override PartName="/word/footer2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>{num_override}
+  <Override PartName="/word/footer2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>{num_override}{extra_overrides}
 </Types>"#
     )
 }
@@ -195,6 +206,88 @@ pub fn page_number_footer_xml(profile: &RegulationProfile, align: &str) -> Strin
         <w:szCs w:val="{half_pt}"/>
       </w:rPr>
       <w:t xml:space="preserve">{suffix}</w:t>
+    </w:r>
+  </w:p>
+</w:ftr>"#,
+        latin = profile.latin_font,
+        font = pn.font,
+    )
+}
+
+/// GB/T 9704-2012 横向页面侧边旋转 90° 独立页码框（单双面镜像，独立分节不继承纵向页脚）
+pub fn rotated_90_landscape_footer_xml(profile: &RegulationProfile, is_even: bool) -> String {
+    let pn = &profile.page_number;
+    let half_pt = (pn.size_pt * 2.0).round() as u32;
+    let (prefix, suffix) = pn.format.split_once("{n}").unwrap_or(("—", "—"));
+    // 奇数页置于左侧外沿（装订后居下外侧），偶数页置于右侧外沿镜像；rot="5400000" 表示顺时针 90°
+    let align_h = if is_even { "right" } else { "left" };
+    let rot_deg_60000 = if is_even { "16200000" } else { "5400000" };
+    let doc_pr_id = if is_even { 902 } else { 901 };
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+  <w:p>
+    <w:r>
+      <w:drawing>
+        <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+          <wp:simplePos x="0" y="0"/>
+          <wp:positionH relativeFrom="page"><wp:align>{align_h}</wp:align></wp:positionH>
+          <wp:positionV relativeFrom="page"><wp:align>bottom</wp:align></wp:positionV>
+          <wp:extent cx="914400" cy="365760"/>
+          <wp:wrapNone/>
+          <wp:docPr id="{doc_pr_id}" name="LandscapeRotatedPageNumber"/>
+          <a:graphic>
+            <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+              <wps:wsp>
+                <wps:cNvSpPr txBox="1"/>
+                <wps:spPr>
+                  <a:xfrm rot="{rot_deg_60000}"><a:off x="0" y="0"/><a:ext cx="914400" cy="365760"/></a:xfrm>
+                  <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                  <a:noFill/>
+                  <a:ln><a:noFill/></a:ln>
+                </wps:spPr>
+                <wps:txbx>
+                  <w:txbxContent>
+                    <w:p>
+                      <w:pPr><w:jc w:val="center"/></w:pPr>
+                      <w:r>
+                        <w:rPr>
+                          <w:rFonts w:ascii="{latin}" w:hAnsi="{latin}" w:eastAsia="{font}" w:cs="{latin}"/>
+                          <w:sz w:val="{half_pt}"/>
+                          <w:szCs w:val="{half_pt}"/>
+                        </w:rPr>
+                        <w:t xml:space="preserve">{prefix}</w:t>
+                      </w:r>
+                      <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                      <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
+                      <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                      <w:r>
+                        <w:rPr>
+                          <w:rFonts w:ascii="{latin}" w:hAnsi="{latin}" w:eastAsia="{font}" w:cs="{latin}"/>
+                          <w:sz w:val="{half_pt}"/>
+                          <w:szCs w:val="{half_pt}"/>
+                        </w:rPr>
+                        <w:t>1</w:t>
+                      </w:r>
+                      <w:r><w:fldChar w:fldCharType="end"/></w:r>
+                      <w:r>
+                        <w:rPr>
+                          <w:rFonts w:ascii="{latin}" w:hAnsi="{latin}" w:eastAsia="{font}" w:cs="{latin}"/>
+                          <w:sz w:val="{half_pt}"/>
+                          <w:szCs w:val="{half_pt}"/>
+                        </w:rPr>
+                        <w:t xml:space="preserve">{suffix}</w:t>
+                      </w:r>
+                    </w:p>
+                  </w:txbxContent>
+                </wps:txbx>
+                <wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>
+              </wps:wsp>
+            </a:graphicData>
+          </a:graphic>
+        </wp:anchor>
+      </w:drawing>
     </w:r>
   </w:p>
 </w:ftr>"#,

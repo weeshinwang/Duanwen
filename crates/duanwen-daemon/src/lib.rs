@@ -1,5 +1,7 @@
+mod export_attachments;
 pub mod worker;
 
+use duanwen_core::attachments::{inspect_and_stage_attachment, sync_attachment_list_block};
 use duanwen_core::ingest::docx::ingest_docx_file;
 use duanwen_core::ingest::markdown::{ingest_markdown_file, ingest_markdown_str};
 use duanwen_core::ingest::{
@@ -8,7 +10,10 @@ use duanwen_core::ingest::{
 };
 use duanwen_core::integrity::IntegrityReport;
 use duanwen_core::ir::{OfficialDocumentIR, SourceType};
-use duanwen_core::ooxml::{export_docx_guarded_with_profile, ExportError};
+use duanwen_core::ooxml::{
+    export_docx_guarded_with_attachments, export_docx_guarded_with_profile, ExportError,
+};
+use export_attachments::{finalize_package_artifacts, prepare_attachments_for_merged_export};
 use duanwen_core::platform::{PdfExportMeta, PlatformWorker};
 use duanwen_core::profile::{
     get_builtin_profile, load_builtin_profiles, load_custom_profile_file, parse_custom_profile_str,
@@ -122,6 +127,20 @@ struct PreviewPagesParams {
     session_dir: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentAddParams {
+    ir: OfficialDocumentIR,
+    file_path: String,
+    session_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentSyncParams {
+    ir: OfficialDocumentIR,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DocExportResult {
@@ -131,6 +150,10 @@ struct DocExportResult {
     pdf: Option<PdfExportMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pdf_degraded_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    package_artifact_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachment_warnings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -214,6 +237,8 @@ impl<W: PlatformWorker> DaemonServer<W> {
             "doc.save_snapshot" => self.handle_save_snapshot(req.id, req.params),
             "doc.open_snapshot" => self.handle_open_snapshot(req.id, req.params),
             "doc.apply_review_fix" => self.handle_apply_review_fix(req.id, req.params),
+            "attachment.add" => self.handle_attachment_add(req.id, req.params),
+            "attachment.sync" => self.handle_attachment_sync(req.id, req.params),
             "doc.preview_pages" => self.handle_preview_pages(req.id, req.params),
             "doc.export" => self.handle_doc_export(req.id, req.params),
             other => JsonRpcResponse::err(req.id, -32601, format!("不支持的方法：{other}"), None),
@@ -552,6 +577,47 @@ impl<W: PlatformWorker> DaemonServer<W> {
         }
     }
 
+    fn handle_attachment_add(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let mut parsed: AttachmentAddParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        let sdir = parsed
+            .session_dir
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_session_dir(&parsed.ir.doc_id));
+        let next_order = (parsed.ir.attachments.len() as u32) + 1;
+        match inspect_and_stage_attachment(&PathBuf::from(&parsed.file_path), &sdir, next_order) {
+            Ok(added) => {
+                let item = added.item.clone();
+                parsed.ir.attachments.push(added.item);
+                sync_attachment_list_block(&mut parsed.ir);
+                JsonRpcResponse::ok(
+                    id,
+                    json!({
+                        "ir": parsed.ir,
+                        "sessionDir": sdir.to_string_lossy(),
+                        "item": item,
+                        "diagnostics": added.diagnostics,
+                    }),
+                )
+            }
+            Err(err) => JsonRpcResponse::err(id, -32040, err.to_string(), None),
+        }
+    }
+
+    fn handle_attachment_sync(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let mut parsed: AttachmentSyncParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        for (i, att) in parsed.ir.attachments.iter_mut().enumerate() {
+            att.order_index = (i as u32) + 1;
+        }
+        sync_attachment_list_block(&mut parsed.ir);
+        JsonRpcResponse::ok(id, json!({ "ir": parsed.ir }))
+    }
+
     fn handle_preview_pages(&self, id: Value, params: Value) -> JsonRpcResponse {
         let parsed: PreviewPagesParams = match serde_json::from_value(params) {
             Ok(p) => p,
@@ -669,7 +735,20 @@ impl<W: PlatformWorker> DaemonServer<W> {
             }
         }
 
-        match export_docx_guarded_with_profile(&parsed.ir, &profile, sdir.as_deref(), &out_path) {
+        let prepared = prepare_attachments_for_merged_export(
+            &self.worker,
+            &parsed.ir,
+            &profile,
+            sdir.as_deref(),
+        );
+
+        match export_docx_guarded_with_attachments(
+            &parsed.ir,
+            &profile,
+            sdir.as_deref(),
+            &prepared.embedded,
+            &out_path,
+        ) {
             Ok(report) => {
                 let mut pdf_meta = None;
                 let mut degraded_warning = None;
@@ -689,6 +768,20 @@ impl<W: PlatformWorker> DaemonServer<W> {
                     }
                 }
 
+                let mut attachment_warnings = prepared.warnings;
+                let package_artifact_path = match finalize_package_artifacts(
+                    &parsed.ir,
+                    &out_path,
+                    sdir.as_deref(),
+                    &prepared.standalone_items,
+                ) {
+                    Ok(opt) => opt.map(|p| p.to_string_lossy().into_owned()),
+                    Err(err) => {
+                        attachment_warnings.push(format!("交付包打包失败：{err}"));
+                        None
+                    }
+                };
+
                 JsonRpcResponse::ok(
                     id,
                     serde_json::to_value(DocExportResult {
@@ -696,6 +789,8 @@ impl<W: PlatformWorker> DaemonServer<W> {
                         integrity_report: report,
                         pdf: pdf_meta,
                         pdf_degraded_warning: degraded_warning,
+                        package_artifact_path,
+                        attachment_warnings,
                     })
                     .unwrap(),
                 )
