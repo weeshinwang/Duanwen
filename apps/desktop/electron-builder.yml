@@ -1,0 +1,41 @@
+appId: com.duanwen.desktop
+productName: Duanwen
+copyright: Copyright © 2026 Duanwen
+directories:
+  output: release
+files:
+  - dist-electron/**/*
+  - dist-renderer/**/*
+  - package.json
+extraResources:
+  - from: ../../target/release/duanwen-daemon.exe
+    to: bin/duanwen-daemon.exe
+  - from: ../../target/release/duanwen-win-worker.exe
+    to: bin/duanwen-win-worker.exe
+  - from: ../../assets/brand/duanwen.ico
+    to: brand/duanwen.ico
+  - from: ../../assets/brand/duanwen-splash-dark-16x9.png
+    to: brand/duanwen-splash-dark-16x9.png
+win:
+  icon: ../../assets/brand/duanwen.ico
+  artifactName: Duanwen-Portable.${ext}
+  requestedExecutionLevel: asInvoker
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+nsis:
+  artifactName: Duanwen-Setup.exe
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  allowElevation: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  installerIcon: ../../assets/brand/duanwen.ico
+  uninstallerIcon: ../../assets/brand/duanwen.ico
+  language: "2052"

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AboutModal } from './components/AboutModal';
 import { AttachmentsPanel } from './components/AttachmentsPanel';
 import { LayoutPanel } from './components/LayoutPanel';
 import { OutlinePanel } from './components/OutlinePanel';
@@ -102,6 +103,7 @@ export function App() {
   );
   const [viewMode, setViewMode] = useState<'flow' | 'paginated'>('flow');
   const [previewMeta, setPreviewMeta] = useState<PreviewPagesResult | null>(null);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
@@ -873,14 +875,25 @@ export function App() {
     <div className="flex h-screen flex-col bg-[#FAF9F6] text-[#1E293B]">
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#CBD5E1] bg-white px-5">
         <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded bg-[#B91C1C] text-xs font-bold text-white">
-            端
+          <div className="flex h-9 w-9 items-center justify-center p-1.5">
+            <img
+              src="./brand/duanwen-logo-icon.png"
+              alt="端文标识"
+              className="h-full w-full object-contain"
+            />
           </div>
           <span className="text-base font-semibold tracking-wide text-[#1E293B]">端文</span>
           <span className="border-l border-[#CBD5E1] pl-3 text-xs text-[#334155]">
             {profiles.find((p) => p.profileId === (ir?.profileId ?? 'by-xz-41-a-2020'))
               ?.displayName ?? '公司内部报告（BY/XZ-41-A-2020）'}
           </span>
+          <button
+            type="button"
+            onClick={() => setAboutOpen(true)}
+            className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] text-[#334155] hover:border-[#1E293B] hover:text-[#1E293B]"
+          >
+            关于
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -1213,8 +1226,15 @@ export function App() {
                   </div>
                 )}
                 {blocks.length === 0 ? (
-                  <div className="flex h-64 items-center justify-center text-sm text-[#334155]">
-                    请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面
+                  <div className="flex flex-col items-center justify-center gap-5 py-16 text-center">
+                    <img
+                      src="./brand/duanwen-splash-dark-16x9.png"
+                      alt="端文（Duanwen）离线公文排版启动横幅"
+                      className="w-full max-w-md rounded border border-[#CBD5E1] object-contain"
+                    />
+                    <div className="text-sm text-[#334155]">
+                      请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-1">{blocks.map((block) => renderBlock(block))}</div>
@@ -1273,6 +1293,7 @@ export function App() {
           快捷键：1–4 标题 · 0 正文 · T 主标题 · Ctrl+Z 撤销
         </span>
       </footer>
+      <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
     </div>
   );
 }

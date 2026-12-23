@@ -281,7 +281,46 @@ function registerIpcHandlers(): void {
   );
 }
 
+function resolveBrandAssetPath(fileName: string): string | undefined {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const candidates = [
+    resourcesPath ? path.join(resourcesPath, 'brand', fileName) : '',
+    path.resolve(__dirname, '../../../../assets/brand', fileName),
+    path.resolve(__dirname, '../../dist-renderer/brand', fileName),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p));
+}
+
+function createSplashWindow(iconPath?: string): BrowserWindow | null {
+  const splashImg = resolveBrandAssetPath('duanwen-splash-dark-16x9.png');
+  if (!splashImg) {
+    return null;
+  }
+  const splash = new BrowserWindow({
+    width: 640,
+    height: 360,
+    frame: false,
+    resizable: false,
+    alwaysOnTop: true,
+    backgroundColor: '#1E293B',
+    icon: iconPath,
+    show: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  const imgUrl = `file:///${splashImg.replace(/\\/g, '/')}`;
+  const html = `<!doctype html><html><body style="margin:0;background:#1E293B;overflow:hidden;"><img src="${imgUrl}" style="width:100vw;height:100vh;object-fit:cover;display:block;"/></body></html>`;
+  void splash.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  return splash;
+}
+
 function createMainWindow(): BrowserWindow {
+  const iconPath = resolveBrandAssetPath('duanwen.ico');
+  const splash = createSplashWindow(iconPath);
+
   const win = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -289,12 +328,21 @@ function createMainWindow(): BrowserWindow {
     minHeight: 640,
     title: '端文（Duanwen）',
     backgroundColor: '#FAF9F6',
+    icon: iconPath,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  win.once('ready-to-show', () => {
+    if (splash && !splash.isDestroyed()) {
+      splash.close();
+    }
+    win.show();
   });
 
   if (devServerUrl) {
