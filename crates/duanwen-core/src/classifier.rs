@@ -203,6 +203,22 @@ fn classify_one(
     }
     if let Some((marker, seq)) = parse_h3_marker(probe) {
         ctx.seen_body_or_heading = true;
+        // 带序号的点（以分号结尾，或含句末标点且为长句/多从句）：按规范不加粗，归入 numbered_point
+        let is_sentence_point = probe.ends_with('；')
+            || (ends_with_sentence_punct(probe)
+                && (char_len > 28 || probe.contains('，') || probe.contains('。')));
+        if is_sentence_point {
+            return (
+                BlockRole::NumberedPoint,
+                Some(NumberingMeta {
+                    marker,
+                    sequence_index: seq,
+                    source_format,
+                }),
+                0.92,
+                Vec::new(),
+            );
+        }
         return (
             BlockRole::H3,
             Some(NumberingMeta {
@@ -230,7 +246,7 @@ fn classify_one(
 
     // 6. 文首区域：文种 / 主标题 / 副标题 / 署名单位 / 文首日期 / 主送机关
     if near_start {
-        if !ctx.has_main_title && idx == 0 && is_doc_type_label(probe) {
+        if !ctx.has_main_title && idx == 0 && is_doc_type_label(probe, next_probe) {
             return (BlockRole::DocType, None, 0.94, Vec::new());
         }
         if !ctx.has_main_title
@@ -401,11 +417,31 @@ fn ends_with_sentence_punct(s: &str) -> bool {
         || s.ends_with(':')
 }
 
-fn is_doc_type_label(s: &str) -> bool {
-    matches!(
+fn is_doc_type_label(s: &str, next_probe: Option<&str>) -> bool {
+    if matches!(
         s,
         "内部报告" | "专题报告" | "专题汇报" | "工作简报" | "技术讲义" | "培训讲义" | "会议纪要"
-    )
+    ) {
+        return true;
+    }
+    let looks_like_type = s.chars().count() <= 24
+        && !s.contains("关于")
+        && (s.ends_with("讲义")
+            || s.ends_with("报告")
+            || s.ends_with("汇报")
+            || s.ends_with("简报")
+            || s.ends_with("纪要"));
+    if !looks_like_type {
+        return false;
+    }
+    next_probe.is_some_and(|n| {
+        let nlen = n.chars().count();
+        nlen > 0
+            && nlen <= 56
+            && !ends_with_sentence_punct(n)
+            && !is_addressee(n)
+            && parse_h1_marker(n).is_none()
+    })
 }
 
 fn is_addressee(s: &str) -> bool {
@@ -413,16 +449,28 @@ fn is_addressee(s: &str) -> bool {
     len <= 42 && (s.ends_with('：') || s.ends_with(':')) && !s.starts_with("附件")
 }
 
+fn ends_with_org_suffix(token: &str) -> bool {
+    token.ends_with('部')
+        || token.ends_with('处')
+        || token.ends_with('科')
+        || token.ends_with("办公室")
+        || token.ends_with("委员会")
+        || token.ends_with("中心")
+        || token.ends_with("公司")
+        || token.ends_with("集团")
+        || token.ends_with("车间")
+        || token.ends_with("研究院")
+        || token.ends_with('局')
+        || token.ends_with('厅')
+}
+
 fn is_org_or_author_line(s: &str) -> bool {
-    s.ends_with('部')
-        || s.ends_with('处')
-        || s.ends_with('科')
-        || s.ends_with("办公室")
-        || s.ends_with("委员会")
-        || s.ends_with("中心")
-        || s.ends_with("公司")
-        || s.ends_with("集团")
-        || s.ends_with("车间")
+    if ends_with_org_suffix(s) {
+        return true;
+    }
+    s.split_whitespace()
+        .next()
+        .is_some_and(ends_with_org_suffix)
 }
 
 fn is_cn_date(s: &str) -> bool {
@@ -454,7 +502,11 @@ fn is_table_caption(s: &str) -> bool {
 }
 
 fn is_dash_point(s: &str) -> bool {
-    s.starts_with("— ") || s.starts_with("- ") || s.starts_with("• ") || s.starts_with("· ")
+    s.starts_with("——")
+        || s.starts_with("— ")
+        || s.starts_with("- ")
+        || s.starts_with("• ")
+        || s.starts_with("· ")
 }
 
 fn is_numbered_point(s: &str) -> bool {

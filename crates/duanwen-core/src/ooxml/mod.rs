@@ -246,10 +246,15 @@ fn build_document_xml(
     let mut active_num_id: u32 = 1;
     let mut num_counters: [u32; 4] = [0; 4];
     for (idx, block) in ir.body_blocks.iter().enumerate() {
+        let next_role = ir.body_blocks.get(idx + 1).and_then(|b| match b {
+            BodyBlock::Text(ntb) => Some(ntb.role),
+            _ => None,
+        });
         match block {
             BodyBlock::Text(tb) => write_text_paragraph(
                 &mut writer,
                 tb,
+                next_role,
                 profile,
                 ir.export_options.emit_native_numbering,
                 active_num_id,
@@ -569,10 +574,15 @@ fn resolve_block_style(role: BlockRole, profile: &RegulationProfile) -> Resolved
 
     let typo_key = match role {
         BlockRole::MainTitle => "main_title",
+        BlockRole::Subtitle => "subtitle",
         BlockRole::DocType => "doc_type",
         BlockRole::AuthorOrg => "author_org",
         BlockRole::DocDateHeader => "doc_date_header",
         BlockRole::Addressee => "addressee",
+        BlockRole::SignatureOrg => "signature_org",
+        BlockRole::SignatureDate => "signature_date",
+        BlockRole::FigureCaption => "figure_caption",
+        BlockRole::TableCaption => "table_caption",
         BlockRole::NumberedPoint => "numbered_point",
         BlockRole::DashPoint => "dash_point",
         _ => "body",
@@ -611,9 +621,21 @@ fn map_align(align: &str) -> &'static str {
     }
 }
 
+fn is_header_zone_role(role: BlockRole) -> bool {
+    matches!(
+        role,
+        BlockRole::MainTitle
+            | BlockRole::Subtitle
+            | BlockRole::AuthorOrg
+            | BlockRole::DocDateHeader
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_text_paragraph(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     tb: &TextBlock,
+    next_role: Option<BlockRole>,
     profile: &RegulationProfile,
     emit_native_numbering: bool,
     active_num_id: u32,
@@ -621,6 +643,17 @@ fn write_text_paragraph(
 ) -> Result<(), ExportError> {
     let style = resolve_block_style(tb.role, profile);
     let line_twips = (profile.page.line_spacing_pt * 20.0).round() as u32;
+    // 严格遵守文头空一行规范（不插入空段落字符，以段后距实现）：
+    // 1) 文种（doc_type）下方空一行；2) 文头区最后一行（日期/署名/副标题/主标题）与正文间空一行
+    let after_twips = if tb.role == BlockRole::DocType {
+        line_twips
+    } else if is_header_zone_role(tb.role)
+        && next_role.is_some_and(|nr| !is_header_zone_role(nr))
+    {
+        line_twips
+    } else {
+        0
+    };
 
     // Optional native w:numPr ONLY when next sequence matches original marker (strictly zero mutation!)
     let (native_ilvl, render_text) = if emit_native_numbering {
@@ -681,7 +714,8 @@ fn write_text_paragraph(
 
     let mut spacing = BytesStart::new("w:spacing");
     spacing.push_attribute(("w:before", "0"));
-    spacing.push_attribute(("w:after", "0"));
+    let after_str = after_twips.to_string();
+    spacing.push_attribute(("w:after", after_str.as_str()));
     let line_str = line_twips.to_string();
     spacing.push_attribute(("w:line", line_str.as_str()));
     spacing.push_attribute(("w:lineRule", "exact"));
@@ -696,6 +730,12 @@ fn write_text_paragraph(
         writer
             .write_event(Event::Empty(ind))
             .map_err(|e| ExportError::Xml(e.to_string()))?;
+    } else if matches!(tb.role, BlockRole::SignatureOrg | BlockRole::SignatureDate) {
+        let mut ind = BytesStart::new("w:ind");
+        ind.push_attribute(("w:rightChars", "400"));
+        writer
+            .write_event(Event::Empty(ind))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
     }
 
     if let Some(lvl) = style.outline_lvl {
@@ -707,7 +747,19 @@ fn write_text_paragraph(
             .map_err(|e| ExportError::Xml(e.to_string()))?;
     }
 
-    if matches!(tb.role, BlockRole::TableCaption) {
+    // 防止标题孤行与表题跨页分离（与下段同页）
+    if matches!(
+        tb.role,
+        BlockRole::DocType
+            | BlockRole::MainTitle
+            | BlockRole::Subtitle
+            | BlockRole::AuthorOrg
+            | BlockRole::H1
+            | BlockRole::H2
+            | BlockRole::H3
+            | BlockRole::H4
+            | BlockRole::TableCaption
+    ) {
         writer
             .write_event(Event::Empty(BytesStart::new("w:keepNext")))
             .map_err(|e| ExportError::Xml(e.to_string()))?;

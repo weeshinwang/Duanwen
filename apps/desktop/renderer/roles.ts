@@ -56,14 +56,21 @@ export const ROLE_LABELS: Record<BlockRole, string> = ROLE_GROUPS.flatMap(
   {} as Record<BlockRole, string>,
 );
 
-export function paperClassForRole(role: BlockRole): string {
+export function paperClassForRole(role: BlockRole, nextRole?: BlockRole): string {
+  const isHeaderZone = (r?: BlockRole) =>
+    r === 'main_title' || r === 'subtitle' || r === 'author_org' || r === 'doc_date_header';
+  const headerTailGap =
+    isHeaderZone(role) && nextRole !== undefined && !isHeaderZone(nextRole) ? ' mb-7' : '';
+
   switch (role) {
+    case 'doc_type':
+      return 'paper-h2 text-left !indent-0 !font-normal mb-7';
     case 'main_title':
-      return 'paper-main-title';
+      return `paper-main-title${headerTailGap}`;
     case 'subtitle':
     case 'author_org':
     case 'doc_date_header':
-      return 'paper-h2 text-center !indent-0 !font-normal';
+      return `paper-h2 text-center !indent-0 !font-normal${headerTailGap}`;
     case 'h1':
       return 'paper-h1';
     case 'h2':
@@ -73,11 +80,14 @@ export function paperClassForRole(role: BlockRole): string {
     case 'h4':
       return 'paper-h4';
     case 'addressee':
-    case 'doc_type':
       return 'paper-body !indent-0';
+    case 'figure_caption':
+      return 'paper-h2 text-center !indent-0 !font-normal text-sm';
+    case 'table_caption':
+      return 'paper-h1 text-center !indent-0 text-sm';
     case 'signature_org':
     case 'signature_date':
-      return 'paper-body text-right !indent-0';
+      return 'paper-body text-right !indent-0 pr-12';
     default:
       return 'paper-body';
   }

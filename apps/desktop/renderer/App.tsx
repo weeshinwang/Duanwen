@@ -723,9 +723,11 @@ export function App() {
     }
   }
 
-  function renderBlock(block: BodyBlock) {
+  function renderBlock(block: BodyBlock, idx: number) {
     const isActive = block.id === activeBlockId;
     const activeRing = isActive ? 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30' : '';
+    const nextBlock = blocks[idx + 1];
+    const nextRole = nextBlock?.kind === 'text' ? nextBlock.role : undefined;
 
     switch (block.kind) {
       case 'text': {
@@ -746,7 +748,7 @@ export function App() {
               isActive={isActive}
               onSelectRole={(nextRole) => handleRoleChange(block.id, nextRole)}
             />
-            <p className={`text-[#1E293B] ${paperClassForRole(block.role)}`}>
+            <p className={`text-[#1E293B] ${paperClassForRole(block.role, nextRole)}`}>
               {renderInlineSpans(block.content, block.spans)}
             </p>
             {hasTrackChange && (
@@ -1237,7 +1239,7 @@ export function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-1">{blocks.map((block) => renderBlock(block))}</div>
+                  <div className="space-y-1">{blocks.map((block, idx) => renderBlock(block, idx))}</div>
                 )}
               </div>
             )}

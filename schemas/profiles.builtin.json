@@ -39,6 +39,13 @@
           "align": "center",
           "firstLineIndentChars": 0
         },
+        "subtitle": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
         "author_org": {
           "font": "楷体_GB2312",
           "sizePt": 16,
@@ -49,6 +56,41 @@
         "doc_date_header": {
           "font": "楷体_GB2312",
           "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "addressee": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "left",
+          "firstLineIndentChars": 0
+        },
+        "signature_org": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "right",
+          "firstLineIndentChars": 0
+        },
+        "signature_date": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "right",
+          "firstLineIndentChars": 0
+        },
+        "figure_caption": {
+          "font": "楷体_GB2312",
+          "sizePt": 12,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "table_caption": {
+          "font": "黑体",
+          "sizePt": 12,
           "bold": false,
           "align": "center",
           "firstLineIndentChars": 0
@@ -141,9 +183,37 @@
       ],
       "latinFont": "Times New Roman",
       "typography": {
+        "doc_type": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "left",
+          "firstLineIndentChars": 0
+        },
         "main_title": {
           "font": "方正小标宋简体",
           "sizePt": 22,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "subtitle": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "author_org": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "doc_date_header": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
           "bold": false,
           "align": "center",
           "firstLineIndentChars": 0
@@ -153,6 +223,34 @@
           "sizePt": 16,
           "bold": false,
           "align": "left",
+          "firstLineIndentChars": 0
+        },
+        "signature_org": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "right",
+          "firstLineIndentChars": 0
+        },
+        "signature_date": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "right",
+          "firstLineIndentChars": 0
+        },
+        "figure_caption": {
+          "font": "楷体_GB2312",
+          "sizePt": 12,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "table_caption": {
+          "font": "黑体",
+          "sizePt": 12,
+          "bold": false,
+          "align": "center",
           "firstLineIndentChars": 0
         },
         "body": {

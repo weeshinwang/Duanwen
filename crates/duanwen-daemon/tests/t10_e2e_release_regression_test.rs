@@ -283,3 +283,94 @@ fn real_daemon_binary_host_env_inspect_and_profile_list_smoke() {
     assert!(r2["error"].is_null(), "env.inspect error: {r2}");
     assert!(r2["result"]["fonts"].is_array());
 }
+
+#[test]
+fn real_handout_sample_classifies_header_numbered_points_dash_points_and_keeps_ooxml_consistent() {
+    let tmp = std::env::temp_dir().join(format!("duanwen_handout_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let server = DaemonServer::new(ReleaseStubWorker);
+
+    let handout = concat!(
+        "2026年度公文写作培训讲义\n",
+        "从零开始排版公文文档\n",
+        "党群综合部 李先同\n",
+        "2026年11月\n",
+        "公文的写作是一份标准化的工作。\n",
+        "一、版面设置\n",
+        "我们直接打开WPS。\n",
+        "（一）注意事项\n",
+        "1.所有标题不得含最后一个点号；\n",
+        "2.如需要使用带序号的点，可采用与标题相同的式样，一般不加粗；\n",
+        "3.如要使用不带序号的点，同样缩进2字符，且一般不加粗。如：\n",
+        "——如果每一点都比较短，最后一点用句号，前面用分号；\n",
+        "——如果有一些点比较长，就统一用句号；\n"
+    );
+
+    let ingested = rpc(
+        &server,
+        "doc.ingest",
+        json!({
+            "sourceType": "clipboard",
+            "text": handout,
+            "profileId": "gbt-9704-2012"
+        }),
+    );
+    let ir = ingested["result"]["ir"].clone();
+    let blocks = ir["bodyBlocks"].as_array().unwrap();
+    let roles: Vec<&str> = blocks.iter().map(|b| b["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        roles,
+        vec![
+            "doc_type",
+            "main_title",
+            "author_org",
+            "doc_date_header",
+            "body",
+            "h1",
+            "body",
+            "h2",
+            "numbered_point",
+            "numbered_point",
+            "numbered_point",
+            "dash_point",
+            "dash_point",
+        ]
+    );
+    // 带序号的点不应误触发“标题末标点”修复建议
+    assert_eq!(ir["reviewFixes"].as_array().unwrap().len(), 0);
+
+    let out_docx = tmp.join("handout_gbt.docx");
+    let exported = rpc(
+        &server,
+        "doc.export",
+        json!({
+            "ir": ir,
+            "outputPath": out_docx.to_string_lossy()
+        }),
+    );
+    assert!(exported["error"].is_null(), "handout export failed: {exported}");
+
+    let mut zip = ZipArchive::new(File::open(&out_docx).unwrap()).unwrap();
+    let mut doc_xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut doc_xml)
+        .unwrap();
+
+    // 验证文头（doc_type / author_org / doc_date_header）未退化为首行缩进正文，且包含文头空一行段后距与标题防孤行 keepNext
+    assert!(doc_xml.contains(r#"w:after="579""#));
+    assert!(doc_xml.contains(r#"<w:keepNext/>"#));
+    assert!(doc_xml.contains(r#"<w:jc w:val="center"/>"#));
+    // 确认 党群综合部 李先同 居中、无首行缩进、楷体_GB2312
+    let author_pos = doc_xml.find("党群综合部 李先同").unwrap();
+    let author_para = &doc_xml[doc_xml[..author_pos].rfind("<w:p>").unwrap()..author_pos];
+    assert!(author_para.contains(r#"<w:jc w:val="center"/>"#));
+    assert!(author_para.contains("楷体_GB2312"));
+    assert!(!author_para.contains("firstLineChars"));
+    // 确认 带序号的点 不加粗
+    let np_pos = doc_xml.find("1.所有标题不得含最后一个点号；").unwrap();
+    let np_para = &doc_xml[doc_xml[..np_pos].rfind("<w:p>").unwrap()..np_pos];
+    assert!(!np_para.contains("<w:b/>"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
