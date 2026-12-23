@@ -14,6 +14,15 @@ const duanwenApi = {
   pickTxtFile: () => ipcRenderer.invoke('duanwen:pick-txt-file'),
   applyReviewFix: (ir: unknown, fixId: string, action: 'accept' | 'ignore') =>
     ipcRenderer.invoke('duanwen:apply-review-fix', ir, fixId, action),
+  saveProject: (ir: unknown, sessionDir?: string) =>
+    ipcRenderer.invoke('duanwen:save-project', ir, sessionDir),
+  openProject: () => ipcRenderer.invoke('duanwen:open-project'),
+  autosaveDraft: (ir: unknown, sessionDir?: string) =>
+    ipcRenderer.invoke('duanwen:autosave-draft', ir, sessionDir),
+  checkAutosave: () => ipcRenderer.invoke('duanwen:check-autosave'),
+  restoreAutosave: () => ipcRenderer.invoke('duanwen:restore-autosave'),
+  discardAutosave: () => ipcRenderer.invoke('duanwen:discard-autosave'),
+  setIncognito: (enabled: boolean) => ipcRenderer.invoke('duanwen:set-incognito', enabled),
   exportDocx: (ir: unknown, defaultFileName?: string, sessionDir?: string) =>
     ipcRenderer.invoke('duanwen:export-docx', ir, defaultFileName, sessionDir),
 };

@@ -79,3 +79,11 @@ export function cleanupOrphanSessions(sessionsRoot: string, keepSessionId?: stri
   }
   return removed;
 }
+
+/**
+ * 无痕模式退出清理：彻底销毁当前会话临时目录及自动暂存草稿，做到磁盘零残留。
+ */
+export function purgeIncognitoArtifacts(sessionDir: string, autosaveDir: string): void {
+  fs.rmSync(sessionDir, { recursive: true, force: true });
+  fs.rmSync(autosaveDir, { recursive: true, force: true });
+}

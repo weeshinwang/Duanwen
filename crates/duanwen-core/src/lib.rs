@@ -7,3 +7,4 @@ pub mod ooxml;
 pub mod platform;
 pub mod profile;
 pub mod review;
+pub mod storage;

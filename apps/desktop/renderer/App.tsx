@@ -90,6 +90,8 @@ export function App() {
   const [history, setHistory] = useState<IrHistoryState>(EMPTY_HISTORY);
   const [sessionDir, setSessionDir] = useState<string | undefined>(undefined);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
+  const [incognito, setIncognito] = useState(false);
+  const [hasAutosaveDraft, setHasAutosaveDraft] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
@@ -121,6 +123,23 @@ export function App() {
       })
       .catch(() => {});
   }, [api]);
+
+  useEffect(() => {
+    if (!api?.checkAutosave) return;
+    void api
+      .checkAutosave()
+      .then((res) => {
+        if (res?.hasDraft) {
+          setHasAutosaveDraft(true);
+        }
+      })
+      .catch(() => {});
+  }, [api]);
+
+  useEffect(() => {
+    if (!ir || incognito || !api?.autosaveDraft) return;
+    void api.autosaveDraft(ir, sessionDir).catch(() => {});
+  }, [ir, sessionDir, incognito, api]);
 
   const handleChangeProfile = useCallback(
     (profileId: string) => {
@@ -412,6 +431,83 @@ export function App() {
     }
   }
 
+  async function handleSaveProject() {
+    if (!api?.saveProject || !ir) return;
+    setBusyLabel('正在保存项目备份…');
+    try {
+      const res = await api.saveProject(ir, sessionDir);
+      if (res) {
+        setStatusTone('ok');
+        setStatusMessage('已保存项目备份文件');
+      }
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '保存项目失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  async function handleOpenProject() {
+    if (!api?.openProject) return;
+    setBusyLabel('正在打开项目备份…');
+    try {
+      const res = await api.openProject();
+      if (res) {
+        setHistory(resetHistory(res.ir));
+        setSessionDir(res.sessionDir);
+        setActiveBlockId(res.ir.bodyBlocks[0]?.id ?? null);
+        setHasAutosaveDraft(false);
+        setStatusTone('ok');
+        setStatusMessage(`已恢复项目：共 ${res.ir.bodyBlocks.length} 项内容`);
+      }
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '打开项目失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  async function handleRestoreAutosave() {
+    if (!api?.restoreAutosave) return;
+    setBusyLabel('正在恢复上次未完成草稿…');
+    try {
+      const res = await api.restoreAutosave();
+      if (res) {
+        setHistory(resetHistory(res.ir));
+        setSessionDir(res.sessionDir);
+        setActiveBlockId(res.ir.bodyBlocks[0]?.id ?? null);
+        setHasAutosaveDraft(false);
+        setStatusTone('ok');
+        setStatusMessage('已恢复上次未完成草稿');
+      }
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '恢复草稿失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  async function handleDiscardAutosave() {
+    setHasAutosaveDraft(false);
+    if (api?.discardAutosave) {
+      await api.discardAutosave().catch(() => {});
+    }
+  }
+
+  async function handleToggleIncognito(next: boolean) {
+    setIncognito(next);
+    if (api?.setIncognito) {
+      await api.setIncognito(next).catch(() => {});
+    }
+    setStatusTone('idle');
+    setStatusMessage(
+      next ? '已开启无痕模式：关闭窗口后将彻底清除临时草稿' : '已退出无痕模式：自动暂存草稿已恢复',
+    );
+  }
+
   async function handleExportDocx() {
     if (!api || !ir) {
       return;
@@ -600,11 +696,20 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          <label className="flex cursor-pointer items-center gap-1.5 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-2.5 py-1.5 text-xs text-[#334155]">
+            <input
+              type="checkbox"
+              aria-label="无痕模式"
+              checked={incognito}
+              onChange={(e) => void handleToggleIncognito(e.target.checked)}
+            />
+            <span>无痕模式</span>
+          </label>
           <button
             type="button"
             onClick={() => setHistory((prev) => undoHistory(prev))}
             disabled={history.past.length === 0 || Boolean(busyLabel)}
-            className="min-w-[60px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+            className="min-w-[54px] rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
           >
             撤销
           </button>
@@ -612,15 +717,31 @@ export function App() {
             type="button"
             onClick={() => setHistory((prev) => redoHistory(prev))}
             disabled={history.future.length === 0 || Boolean(busyLabel)}
-            className="min-w-[60px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+            className="min-w-[54px] rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
           >
             重做
           </button>
           <button
             type="button"
+            onClick={handleOpenProject}
+            disabled={Boolean(busyLabel)}
+            className="min-w-[84px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-50"
+          >
+            打开项目
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveProject}
+            disabled={!ir || Boolean(busyLabel)}
+            className="min-w-[84px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+          >
+            保存项目
+          </button>
+          <button
+            type="button"
             onClick={handlePickSourceFile}
             disabled={Boolean(busyLabel)}
-            className="min-w-[116px] rounded border border-[#CBD5E1] bg-white px-3 py-1.5 text-sm font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-50"
+            className="min-w-[104px] rounded border border-[#CBD5E1] bg-white px-3 py-1.5 text-sm font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-50"
           >
             选择文档文件
           </button>
@@ -810,18 +931,39 @@ export function App() {
       </div>
 
       <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#CBD5E1] bg-white px-5 text-xs">
-        <span
-          data-testid="status-bar"
-          className={
-            statusTone === 'error'
-              ? 'font-medium text-[#B91C1C]'
-              : statusTone === 'ok'
-                ? 'font-medium text-[#1E293B]'
-                : 'text-[#334155]'
-          }
-        >
-          {statusMessage}
-        </span>
+        <div className="flex items-center gap-3">
+          <span
+            data-testid="status-bar"
+            className={
+              statusTone === 'error'
+                ? 'font-medium text-[#B91C1C]'
+                : statusTone === 'ok'
+                  ? 'font-medium text-[#1E293B]'
+                  : 'text-[#334155]'
+            }
+          >
+            {statusMessage}
+          </span>
+          {hasAutosaveDraft && (
+            <span data-testid="autosave-banner" className="flex items-center gap-2 text-[#B91C1C]">
+              <span>检测到上次未完成草稿</span>
+              <button
+                type="button"
+                onClick={() => void handleRestoreAutosave()}
+                className="rounded bg-[#B91C1C] px-2 py-0.5 text-[11px] font-medium text-white"
+              >
+                恢复上次草稿
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDiscardAutosave()}
+                className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] text-[#334155]"
+              >
+                忽略
+              </button>
+            </span>
+          )}
+        </div>
         <span className="text-[#64748B]">
           快捷键：1–4 标题 · 0 正文 · T 主标题 · Ctrl+Z 撤销
         </span>

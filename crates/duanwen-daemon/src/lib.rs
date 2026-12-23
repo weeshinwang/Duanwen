@@ -13,6 +13,7 @@ use duanwen_core::profile::{
     RegulationProfile,
 };
 use duanwen_core::review::apply_review_fix;
+use duanwen_core::storage::{open_gdoc_snapshot, save_gdoc_snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -70,6 +71,21 @@ struct DocIngestParams {
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveSnapshotParams {
+    ir: OfficialDocumentIR,
+    output_path: String,
+    session_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenSnapshotParams {
+    file_path: String,
+    session_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -172,6 +188,8 @@ impl<W: PlatformWorker> DaemonServer<W> {
             "profile.list" => self.handle_profile_list(req.id),
             "profile.import" => self.handle_profile_import(req.id, req.params),
             "doc.ingest" => self.handle_doc_ingest(req.id, req.params),
+            "doc.save_snapshot" => self.handle_save_snapshot(req.id, req.params),
+            "doc.open_snapshot" => self.handle_open_snapshot(req.id, req.params),
             "doc.apply_review_fix" => self.handle_apply_review_fix(req.id, req.params),
             "doc.export" => self.handle_doc_export(req.id, req.params),
             other => JsonRpcResponse::err(req.id, -32601, format!("不支持的方法：{other}"), None),
@@ -371,6 +389,37 @@ impl<W: PlatformWorker> DaemonServer<W> {
                 format!("当前版本暂不支持该导入类型：{other}"),
                 None,
             ),
+        }
+    }
+
+    fn handle_save_snapshot(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: SaveSnapshotParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        let sdir = parsed.session_dir.map(PathBuf::from);
+        let out = PathBuf::from(&parsed.output_path);
+        match save_gdoc_snapshot(&parsed.ir, sdir.as_deref(), &out) {
+            Ok(()) => JsonRpcResponse::ok(id, json!({ "outputPath": parsed.output_path })),
+            Err(e) => JsonRpcResponse::err(id, -32030, e.to_string(), None),
+        }
+    }
+
+    fn handle_open_snapshot(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: OpenSnapshotParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        let sdir = parsed.session_dir.map(PathBuf::from);
+        match open_gdoc_snapshot(&PathBuf::from(&parsed.file_path), sdir) {
+            Ok(res) => JsonRpcResponse::ok(
+                id,
+                json!({
+                    "ir": res.ir,
+                    "sessionDir": res.session_dir.to_string_lossy(),
+                }),
+            ),
+            Err(e) => JsonRpcResponse::err(id, -32031, e.to_string(), None),
         }
     }
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   cleanupOrphanSessions,
   isAllowedRequestUrl,
+  purgeIncognitoArtifacts,
   shouldDisableHardwareAcceleration,
 } from './security';
 import { DaemonSidecarClient } from './sidecar';
@@ -14,6 +15,15 @@ const sessionsRoot = path.join(os.tmpdir(), 'duanwen-sessions');
 const gpuCrashMarker = path.join(os.tmpdir(), 'duanwen-gpu-crash.flag');
 const currentSessionId = crypto.randomUUID();
 const currentSessionDir = path.join(sessionsRoot, currentSessionId);
+let incognitoMode = false;
+
+function getAutosaveDir(): string {
+  return path.join(app.getPath('userData'), 'autosave');
+}
+
+function getAutosaveDraftPath(): string {
+  return path.join(getAutosaveDir(), 'latest-draft.gdoc');
+}
 
 if (shouldDisableHardwareAcceleration(process.env, gpuCrashMarker)) {
   app.disableHardwareAcceleration();
@@ -118,6 +128,79 @@ function registerIpcHandlers(): void {
       daemon.call('doc.apply_review_fix', { ir, fixId, action }),
   );
 
+  ipcMain.handle('duanwen:set-incognito', (_event, enabled: boolean) => {
+    incognitoMode = Boolean(enabled);
+    if (incognitoMode) {
+      fs.rmSync(getAutosaveDir(), { recursive: true, force: true });
+    }
+    return { incognito: incognitoMode };
+  });
+
+  ipcMain.handle('duanwen:check-autosave', () => {
+    const draftPath = getAutosaveDraftPath();
+    return { hasDraft: fs.existsSync(draftPath) };
+  });
+
+  ipcMain.handle('duanwen:restore-autosave', () => {
+    const draftPath = getAutosaveDraftPath();
+    if (!fs.existsSync(draftPath)) {
+      return null;
+    }
+    return daemon.call('doc.open_snapshot', {
+      filePath: draftPath,
+      sessionDir: path.join(currentSessionDir, crypto.randomUUID()),
+    });
+  });
+
+  ipcMain.handle('duanwen:discard-autosave', () => {
+    fs.rmSync(getAutosaveDraftPath(), { force: true });
+    return { discarded: true };
+  });
+
+  ipcMain.handle('duanwen:autosave-draft', (_event, ir: unknown, sessionDir?: string) => {
+    if (incognitoMode) {
+      return { skipped: true };
+    }
+    const draftPath = getAutosaveDraftPath();
+    fs.mkdirSync(getAutosaveDir(), { recursive: true });
+    return daemon.call('doc.save_snapshot', {
+      ir,
+      outputPath: draftPath,
+      ...(sessionDir ? { sessionDir } : {}),
+    });
+  });
+
+  ipcMain.handle('duanwen:save-project', async (_event, ir: unknown, sessionDir?: string) => {
+    const res = await dialog.showSaveDialog({
+      title: '保存项目文件',
+      defaultPath: '端文项目备份.gdoc',
+      filters: [{ name: '端文项目文件', extensions: ['gdoc'] }],
+    });
+    if (res.canceled || !res.filePath) {
+      return null;
+    }
+    return daemon.call('doc.save_snapshot', {
+      ir,
+      outputPath: res.filePath,
+      ...(sessionDir ? { sessionDir } : {}),
+    });
+  });
+
+  ipcMain.handle('duanwen:open-project', async () => {
+    const res = await dialog.showOpenDialog({
+      title: '打开项目文件',
+      properties: ['openFile'],
+      filters: [{ name: '端文项目文件', extensions: ['gdoc'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return null;
+    }
+    return daemon.call('doc.open_snapshot', {
+      filePath: res.filePaths[0],
+      sessionDir: path.join(currentSessionDir, crypto.randomUUID()),
+    });
+  });
+
   ipcMain.handle(
     'duanwen:export-docx',
     async (_event, ir: unknown, defaultFileName?: string, sessionDir?: string) => {
@@ -174,7 +257,11 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   daemon.stop();
-  fs.rmSync(currentSessionDir, { recursive: true, force: true });
+  if (incognitoMode) {
+    purgeIncognitoArtifacts(currentSessionDir, getAutosaveDir());
+  } else {
+    fs.rmSync(currentSessionDir, { recursive: true, force: true });
+  }
 });
 
 app.on('window-all-closed', () => {
