@@ -1,12 +1,12 @@
-# 端文（Duanwen）· 数据模型与规范预设（v1.1）
+# 端文（Duanwen）· 数据模型、规范预设与 IPC 协议（v1.2）
 
-> 本页同步收录 `.gdoc` 自包含工程包核心清单 Schema（`schemas/manifest.v1.1.schema.json`）与两套内置规范预设（`schemas/profiles.builtin.json`），方便在 Notion 中直接查阅与评审。
+> 本页同步收录 `.gdoc` 自包含工程包结构、核心 IR Schema（`schemas/manifest.v1.2.schema.json`，已包含可移动版记块 `FooterStampBlock`）、内置规范预设（`schemas/profiles.builtin.json`）及 Electron ↔ Rust Sidecar 通信契约。
 
 ## 一、自包含 `.gdoc` ZIP 工程包结构
 
 ```text
 <document>.gdoc (ZIP)
-├── manifest.json                 # 符合下方 v1.1 Schema 的完整语义 IR
+├── manifest.json                 # 符合下方 v1.2 Schema 的完整语义 IR
 ├── assets/
 │   ├── images/<sha256>.<ext>     # 正文内嵌插图与图片类文后附件副本
 │   └── attachments/<id>_<name>   # Excel / PDF 等原始文后附件副本
@@ -16,12 +16,25 @@
     └── raw_<block_id>.xml        # RawPassthroughBlock 未建模节点原样透传片段
 ```
 
-## 二、核心 IR Schema（`manifest.v1.1.schema.json`）
+## 二、Electron ↔ Rust Sidecar 最小 NDJSON IPC 协议
+
+Electron 主进程启动时拉起 `duanwen-daemon`，双方通过 `stdin/stdout` 逐行传输 JSON-RPC 2.0：
+
+| Method | 方向 | 职责 |
+| :--- | :--- | :--- |
+| `env.inspect` | Main → Daemon | 调平台 Worker 执行 DirectWrite 精确查字 + WPS/Office COM 探测 |
+| `doc.ingest` | Main → Daemon | 解析 `.docx`/`.txt`/`.md`/剪贴板，落盘 `.gdoc` 会话包，计算 `sourceFingerprint` 并返回初始 IR |
+| `doc.save_snapshot` | Main → Daemon | 将前端精校后的 IR 写回会话草稿或打包导出 `.gdoc` |
+| `doc.export` | Main → Daemon | 执行阶段 6 OOXML 拼装 + **阶段 6.5 完整性守卫** + 按需拉起 30s 超时 COM Worker 输出 PDF/高清表图 |
+| `doc.preview_pages` | Main → Daemon | 触发隔离 COM Worker 输出临时 PDF 供「真实分页预览」渲染并回传总页数（含奇数页提示） |
+| `font.install_user` | Main → Daemon | 从企业外置目录免管理员安装缺失国标字体至当前用户字库并复检 |
+
+## 三、核心 IR Schema（`manifest.v1.2.schema.json`）
 
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://local.duanwen/schemas/manifest.v1.1.json",
+  "$id": "https://local.duanwen/schemas/manifest.v1.2.json",
   "title": "DuanwenOfficialDocumentIR",
   "type": "object",
   "required": [
@@ -32,6 +45,7 @@
     "sourceFingerprint",
     "userExplicitEditsCount",
     "metadata",
+    "headerBlock",
     "bodyBlocks",
     "reviewFixes",
     "attachments",
@@ -40,7 +54,7 @@
   "properties": {
     "schemaVersion": {
       "type": "string",
-      "const": "1.1.0"
+      "const": "1.2.0"
     },
     "docId": {
       "type": "string",
@@ -232,6 +246,7 @@
     },
     "bodyBlocks": {
       "type": "array",
+      "description": "文档主体流：支持正文段落、内嵌非文本元素、未知节点原样透传以及可自由移动的版记块",
       "items": {
         "oneOf": [
           {
@@ -248,6 +263,9 @@
           },
           {
             "$ref": "#/$defs/RawPassthroughBlock"
+          },
+          {
+            "$ref": "#/$defs/FooterStampBlock"
           }
         ]
       }
@@ -264,40 +282,6 @@
       "description": "独立文后附件池；仅在用户主动添加/编辑时与正文附件说明同步",
       "items": {
         "$ref": "#/$defs/AttachmentItem"
-      }
-    },
-    "footerBlock": {
-      "type": "object",
-      "description": "结构化版记元数据表单（GB/T 9704-2012 启用）",
-      "required": [
-        "enabled"
-      ],
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": false
-        },
-        "ccOrg": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "抄送机关"
-        },
-        "printingOrg": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "印发机关"
-        },
-        "printingDate": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "印发日期，如 2026年11月15日"
-        }
       }
     },
     "exportOptions": {
@@ -418,22 +402,22 @@
         "role": {
           "type": "string",
           "enum": [
-            "doc_type",
-            "main_title",
-            "subtitle",
-            "author_org",
-            "doc_date_header",
-            "addressee",
+            "body",
             "h1",
             "h2",
             "h3",
             "h4",
             "numbered_point",
             "dash_point",
-            "body",
+            "attachment_list",
             "figure_caption",
             "table_caption",
-            "attachment_list",
+            "doc_type",
+            "main_title",
+            "subtitle",
+            "author_org",
+            "doc_date_header",
+            "addressee",
             "signature_org",
             "signature_date",
             "postscript"
@@ -635,6 +619,54 @@
         }
       }
     },
+    "FooterStampBlock": {
+      "type": "object",
+      "description": "可随文档流自由移动的版记块，支持置于通知末尾（文档中部）或整篇公文最末页",
+      "required": [
+        "id",
+        "kind",
+        "enabled",
+        "insertSectionBreakAfter"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "footer_stamp"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "ccOrg": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "抄送机关"
+        },
+        "printingOrg": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "印发机关"
+        },
+        "printingDate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "印发日期，如 2026年11月15日"
+        },
+        "insertSectionBreakAfter": {
+          "type": "boolean",
+          "default": true,
+          "description": "版记位于文档中部时，其后自动插入下一页分节符，确保所附细则/文件另起一页"
+        }
+      }
+    },
     "ReviewFix": {
       "type": "object",
       "required": [
@@ -770,11 +802,11 @@
 }
 ```
 
-## 三、内置规范预设（`profiles.builtin.json`）
+## 四、内置规范预设（`profiles.builtin.json`）
 
 ```json
 {
-  "schemaVersion": "1.1.0",
+  "schemaVersion": "1.2.0",
   "presets": [
     {
       "profileId": "by-xz-41-a-2020",
@@ -881,7 +913,7 @@
         }
       },
       "headerBlockDefaultEnabled": false,
-      "footerBlockDefaultEnabled": false,
+      "footerStampDefaultEnabled": false,
       "landscapePageNumberMode": "standard_bottom_outer",
       "pageNumber": {
         "font": "宋体",
@@ -983,7 +1015,7 @@
         }
       },
       "headerBlockDefaultEnabled": true,
-      "footerBlockDefaultEnabled": true,
+      "footerStampDefaultEnabled": true,
       "landscapePageNumberMode": "gbt_rotated_90_margin",
       "pageNumber": {
         "font": "宋体",

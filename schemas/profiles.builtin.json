@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.1.0",
+  "schemaVersion": "1.2.0",
   "presets": [
     {
       "profileId": "by-xz-41-a-2020",
@@ -106,7 +106,7 @@
         }
       },
       "headerBlockDefaultEnabled": false,
-      "footerBlockDefaultEnabled": false,
+      "footerStampDefaultEnabled": false,
       "landscapePageNumberMode": "standard_bottom_outer",
       "pageNumber": {
         "font": "宋体",
@@ -208,7 +208,7 @@
         }
       },
       "headerBlockDefaultEnabled": true,
-      "footerBlockDefaultEnabled": true,
+      "footerStampDefaultEnabled": true,
       "landscapePageNumberMode": "gbt_rotated_90_margin",
       "pageNumber": {
         "font": "宋体",
