@@ -225,6 +225,13 @@ function registerIpcHandlers(): void {
     });
   });
 
+  ipcMain.handle('duanwen:preview-pages', (_event, ir: unknown, sessionDir?: string) =>
+    daemon.call('doc.preview_pages', {
+      ir,
+      ...(sessionDir ? { sessionDir } : {}),
+    }),
+  );
+
   ipcMain.handle(
     'duanwen:export-docx',
     async (_event, ir: unknown, defaultFileName?: string, sessionDir?: string) => {

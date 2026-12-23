@@ -23,6 +23,7 @@ import type {
   HeaderBlock,
   InlineSpan,
   OfficialDocumentIR,
+  PreviewPagesResult,
   ProfileSummary,
 } from './types';
 
@@ -97,6 +98,8 @@ export function App() {
   const [comEnginePriority, setComEnginePriority] = useState<'wps_first' | 'office_first'>(
     'wps_first',
   );
+  const [viewMode, setViewMode] = useState<'flow' | 'paginated'>('flow');
+  const [previewMeta, setPreviewMeta] = useState<PreviewPagesResult | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
@@ -551,6 +554,33 @@ export function App() {
     );
   }
 
+  async function handleSwitchViewMode(nextMode: 'flow' | 'paginated') {
+    if (nextMode === 'flow') {
+      setViewMode('flow');
+      return;
+    }
+    if (!api?.previewPages || !ir) {
+      return;
+    }
+    setBusyLabel('正在生成真实分页预览…');
+    try {
+      const res = await api.previewPages(ir, sessionDir);
+      setPreviewMeta(res);
+      setViewMode('paginated');
+      setStatusTone('ok');
+      setStatusMessage(
+        res.isOddPages
+          ? `真实分页预览已生成：共 ${res.pageCount} 页（奇数页，双面装订请注意）`
+          : `真实分页预览已生成：共 ${res.pageCount} 页`,
+      );
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '生成真实分页预览失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
   async function handleExportDocx() {
     if (!api || !ir) {
       return;
@@ -563,11 +593,22 @@ export function App() {
         setStatusMessage('已取消导出');
         return;
       }
-      setStatusTone('ok');
       const r = res.integrityReport;
-      setStatusMessage(
-        `导出成功（内容零增删校验通过：${r.visibleCharCount} 字、${r.verifiedTables} 表、${r.verifiedImages} 图、${r.verifiedFormulas} 公式）`,
-      );
+      if (res.pdfDegradedWarning) {
+        setStatusTone('error');
+        setStatusMessage(res.pdfDegradedWarning);
+      } else if (res.pdf) {
+        setStatusTone('ok');
+        const oddNote = res.pdf.isOddPages ? ' · 奇数页双面装订提醒' : '';
+        setStatusMessage(
+          `导出成功（Word + PDF 共 ${res.pdf.pageCount} 页${oddNote}，内容零增删校验通过：${r.visibleCharCount} 字）`,
+        );
+      } else {
+        setStatusTone('ok');
+        setStatusMessage(
+          `导出成功（内容零增删校验通过：${r.visibleCharCount} 字、${r.verifiedTables} 表、${r.verifiedImages} 图、${r.verifiedFormulas} 公式）`,
+        );
+      }
     } catch (err) {
       setStatusTone('error');
       setStatusMessage(err instanceof Error ? err.message : '导出已阻断');
@@ -950,32 +991,106 @@ export function App() {
           </div>
         </aside>
 
-        <main className="flex-1 overflow-y-auto py-8 pl-28 pr-8">
-          <div
-            data-testid="a4-paper"
-            className="mx-auto min-h-[780px] max-w-[794px] border border-[#CBD5E1] bg-white px-16 py-14"
-          >
-            {ir?.headerBlock?.enabled && (
-              <div
-                data-testid="red-head-preview"
-                className="mb-6 border-b-2 border-[#B91C1C] pb-3 text-center"
+        <main className="flex flex-1 flex-col overflow-hidden">
+          <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#CBD5E1] bg-white px-6 text-xs">
+            <div className="flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] p-0.5">
+              <button
+                type="button"
+                onClick={() => void handleSwitchViewMode('flow')}
+                className={`min-w-[84px] rounded px-2.5 py-1 font-medium ${
+                  viewMode === 'flow' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
+                }`}
               >
-                {ir.headerBlock.issuingOrgBanner?.trim() && (
-                  <div className="text-2xl font-bold tracking-widest text-[#B91C1C]">
-                    {ir.headerBlock.issuingOrgBanner}
-                  </div>
-                )}
-                {ir.headerBlock.docNumber?.trim() && (
-                  <div className="mt-1.5 text-sm text-[#1E293B]">{ir.headerBlock.docNumber}</div>
-                )}
-              </div>
-            )}
-            {blocks.length === 0 ? (
-              <div className="flex h-64 items-center justify-center text-sm text-[#334155]">
-                请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面
+                流式 A4
+              </button>
+              <button
+                type="button"
+                disabled={!ir || Boolean(busyLabel)}
+                onClick={() => void handleSwitchViewMode('paginated')}
+                className={`min-w-[100px] rounded px-2.5 py-1 font-medium disabled:opacity-40 ${
+                  viewMode === 'paginated' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
+                }`}
+              >
+                真实分页预览
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              {previewMeta && viewMode === 'paginated' && (
+                <span
+                  data-testid="pagination-summary"
+                  className={
+                    previewMeta.isOddPages ? 'font-medium text-[#B91C1C]' : 'text-[#334155]'
+                  }
+                >
+                  共 {previewMeta.pageCount} 页
+                  {previewMeta.isOddPages ? ' · 奇数页（双面装订请注意末页留白）' : ''}
+                </span>
+              )}
+              <label className="flex cursor-pointer items-center gap-1.5 text-[#334155]">
+                <input
+                  type="checkbox"
+                  aria-label="同时导出 PDF"
+                  disabled={!ir}
+                  checked={Boolean(ir?.exportOptions?.generatePdf)}
+                  onChange={(e) => {
+                    if (!ir) return;
+                    commitIrChange({
+                      ...ir,
+                      exportOptions: {
+                        packageMode: ir.exportOptions?.packageMode ?? 'merged_single_doc',
+                        emitNativeNumbering: ir.exportOptions?.emitNativeNumbering ?? false,
+                        generatePdf: e.target.checked,
+                        comEnginePriority,
+                      },
+                    });
+                  }}
+                />
+                <span>同时导出 PDF</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto py-8 pl-28 pr-8">
+            {viewMode === 'paginated' && previewMeta ? (
+              <div
+                data-testid="paginated-pdf-view"
+                className="mx-auto flex h-[780px] max-w-[794px] flex-col border border-[#CBD5E1] bg-white"
+              >
+                <iframe
+                  title="真实分页预览"
+                  src={`file:///${previewMeta.pdfPath.replace(/\\/g, '/')}`}
+                  className="h-full w-full flex-1 border-0"
+                />
               </div>
             ) : (
-              <div className="space-y-1">{blocks.map((block) => renderBlock(block))}</div>
+              <div
+                data-testid="a4-paper"
+                className="mx-auto min-h-[780px] max-w-[794px] border border-[#CBD5E1] bg-white px-16 py-14"
+              >
+                {ir?.headerBlock?.enabled && (
+                  <div
+                    data-testid="red-head-preview"
+                    className="mb-6 border-b-2 border-[#B91C1C] pb-3 text-center"
+                  >
+                    {ir.headerBlock.issuingOrgBanner?.trim() && (
+                      <div className="text-2xl font-bold tracking-widest text-[#B91C1C]">
+                        {ir.headerBlock.issuingOrgBanner}
+                      </div>
+                    )}
+                    {ir.headerBlock.docNumber?.trim() && (
+                      <div className="mt-1.5 text-sm text-[#1E293B]">{ir.headerBlock.docNumber}</div>
+                    )}
+                  </div>
+                )}
+                {blocks.length === 0 ? (
+                  <div className="flex h-64 items-center justify-center text-sm text-[#334155]">
+                    请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面
+                  </div>
+                ) : (
+                  <div className="space-y-1">{blocks.map((block) => renderBlock(block))}</div>
+                )}
+              </div>
             )}
           </div>
         </main>

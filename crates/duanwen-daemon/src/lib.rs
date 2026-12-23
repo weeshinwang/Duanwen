@@ -9,7 +9,7 @@ use duanwen_core::ingest::{
 use duanwen_core::integrity::IntegrityReport;
 use duanwen_core::ir::{OfficialDocumentIR, SourceType};
 use duanwen_core::ooxml::{export_docx_guarded_with_profile, ExportError};
-use duanwen_core::platform::PlatformWorker;
+use duanwen_core::platform::{PdfExportMeta, PlatformWorker};
 use duanwen_core::profile::{
     get_builtin_profile, load_builtin_profiles, load_custom_profile_file, parse_custom_profile_str,
     RegulationProfile,
@@ -115,11 +115,22 @@ struct ApplyReviewFixParams {
     action: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewPagesParams {
+    ir: OfficialDocumentIR,
+    session_dir: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DocExportResult {
     output_path: String,
     integrity_report: IntegrityReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf: Option<PdfExportMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_degraded_warning: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -203,6 +214,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
             "doc.save_snapshot" => self.handle_save_snapshot(req.id, req.params),
             "doc.open_snapshot" => self.handle_open_snapshot(req.id, req.params),
             "doc.apply_review_fix" => self.handle_apply_review_fix(req.id, req.params),
+            "doc.preview_pages" => self.handle_preview_pages(req.id, req.params),
             "doc.export" => self.handle_doc_export(req.id, req.params),
             other => JsonRpcResponse::err(req.id, -32601, format!("不支持的方法：{other}"), None),
         }
@@ -540,6 +552,86 @@ impl<W: PlatformWorker> DaemonServer<W> {
         }
     }
 
+    fn handle_preview_pages(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: PreviewPagesParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        let profile = match self.resolve_profile(&parsed.ir.profile_id) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32001, e, None),
+        };
+        let preferred = parsed.ir.export_options.com_engine_priority.as_str();
+
+        if let Ok(env) = self.worker.inspect_env(&profile.required_fonts, preferred) {
+            if !env.all_required_fonts_installed {
+                let missing: Vec<String> = env
+                    .fonts
+                    .into_iter()
+                    .filter(|f| !f.installed)
+                    .map(|f| f.family_name)
+                    .collect();
+                return JsonRpcResponse::err(
+                    id,
+                    -32050,
+                    format!(
+                        "本机缺少必需国标字体（{}），已阻断真实分页预览以防版式错位，请先在「版式」栏安装企业字库",
+                        missing.join("、")
+                    ),
+                    Some(json!({ "kind": "MISSING_REQUIRED_FONTS", "missingFonts": missing })),
+                );
+            }
+        }
+
+        let preview_dir = std::env::temp_dir().join("duanwen-previews");
+        let _ = std::fs::create_dir_all(&preview_dir);
+        let token = uuid::Uuid::new_v4();
+        let temp_docx = preview_dir.join(format!("preview_{token}.docx"));
+        let temp_pdf = preview_dir.join(format!("preview_{token}.pdf"));
+        let sdir = parsed.session_dir.map(PathBuf::from);
+
+        if let Err(err) =
+            export_docx_guarded_with_profile(&parsed.ir, &profile, sdir.as_deref(), &temp_docx)
+        {
+            let _ = std::fs::remove_file(&temp_docx);
+            return JsonRpcResponse::err(id, -32020, err.to_string(), None);
+        }
+
+        let pdf_res = self
+            .worker
+            .export_docx_to_pdf(&temp_docx, &temp_pdf, preferred);
+        let _ = std::fs::remove_file(&temp_docx);
+
+        match pdf_res {
+            Ok(meta) => {
+                let odd_warning = if meta.is_odd_pages {
+                    Some(format!(
+                        "当前共 {} 页（奇数页），双面打印装订时建议核对末页留白",
+                        meta.page_count
+                    ))
+                } else {
+                    None
+                };
+                JsonRpcResponse::ok(
+                    id,
+                    json!({
+                        "pdfPath": meta.pdf_path,
+                        "pageCount": meta.page_count,
+                        "isOddPages": meta.is_odd_pages,
+                        "engineUsed": meta.engine_used,
+                        "oddPageWarning": odd_warning
+                    }),
+                )
+            }
+            Err(err) => JsonRpcResponse::err(
+                id,
+                -32051,
+                format!("真实分页预览不可用：{err}"),
+                Some(json!({ "kind": "PREVIEW_UNAVAILABLE" })),
+            ),
+        }
+    }
+
     fn handle_doc_export(&self, id: Value, params: Value) -> JsonRpcResponse {
         let parsed: DocExportParams = match serde_json::from_value(params) {
             Ok(p) => p,
@@ -552,15 +644,62 @@ impl<W: PlatformWorker> DaemonServer<W> {
             Ok(p) => p,
             Err(e) => return JsonRpcResponse::err(id, -32001, e, None),
         };
+        let preferred = parsed.ir.export_options.com_engine_priority.as_str();
+
+        // 缺字环境拦截 PDF 固化，防字体替换导致版式报废（纯 .docx 导出不受阻断）
+        if parsed.ir.export_options.generate_pdf {
+            if let Ok(env) = self.worker.inspect_env(&profile.required_fonts, preferred) {
+                if !env.all_required_fonts_installed {
+                    let missing: Vec<String> = env
+                        .fonts
+                        .into_iter()
+                        .filter(|f| !f.installed)
+                        .map(|f| f.family_name)
+                        .collect();
+                    return JsonRpcResponse::err(
+                        id,
+                        -32050,
+                        format!(
+                            "本机缺少必需国标字体（{}），已阻断转 PDF；可先安装企业字库或关闭「同时导出 PDF」仅导出 Word 文档",
+                            missing.join("、")
+                        ),
+                        Some(json!({ "kind": "MISSING_REQUIRED_FONTS", "missingFonts": missing })),
+                    );
+                }
+            }
+        }
+
         match export_docx_guarded_with_profile(&parsed.ir, &profile, sdir.as_deref(), &out_path) {
-            Ok(report) => JsonRpcResponse::ok(
-                id,
-                serde_json::to_value(DocExportResult {
-                    output_path: parsed.output_path,
-                    integrity_report: report,
-                })
-                .unwrap(),
-            ),
+            Ok(report) => {
+                let mut pdf_meta = None;
+                let mut degraded_warning = None;
+
+                if parsed.ir.export_options.generate_pdf {
+                    let pdf_path = out_path.with_extension("pdf");
+                    match self
+                        .worker
+                        .export_docx_to_pdf(&out_path, &pdf_path, preferred)
+                    {
+                        Ok(meta) => pdf_meta = Some(meta),
+                        Err(err) => {
+                            degraded_warning = Some(format!(
+                                "已成功导出 Word 文档，但 PDF 固化失败并自动降级：{err}"
+                            ));
+                        }
+                    }
+                }
+
+                JsonRpcResponse::ok(
+                    id,
+                    serde_json::to_value(DocExportResult {
+                        output_path: parsed.output_path,
+                        integrity_report: report,
+                        pdf: pdf_meta,
+                        pdf_degraded_warning: degraded_warning,
+                    })
+                    .unwrap(),
+                )
+            }
             Err(ExportError::Integrity(violation)) => JsonRpcResponse::err(
                 id,
                 -32065,

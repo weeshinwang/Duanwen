@@ -26,6 +26,8 @@ const duanwenApi = {
   restoreAutosave: () => ipcRenderer.invoke('duanwen:restore-autosave'),
   discardAutosave: () => ipcRenderer.invoke('duanwen:discard-autosave'),
   setIncognito: (enabled: boolean) => ipcRenderer.invoke('duanwen:set-incognito', enabled),
+  previewPages: (ir: unknown, sessionDir?: string) =>
+    ipcRenderer.invoke('duanwen:preview-pages', ir, sessionDir),
   exportDocx: (ir: unknown, defaultFileName?: string, sessionDir?: string) =>
     ipcRenderer.invoke('duanwen:export-docx', ir, defaultFileName, sessionDir),
 };

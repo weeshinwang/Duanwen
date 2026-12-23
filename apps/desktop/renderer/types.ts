@@ -178,9 +178,22 @@ export interface IntegrityReport {
   verifiedPassthroughNodes: number;
 }
 
+export interface PdfExportMeta {
+  pdfPath: string;
+  pageCount: number;
+  isOddPages: boolean;
+  engineUsed: string;
+}
+
+export interface PreviewPagesResult extends PdfExportMeta {
+  oddPageWarning?: string | null;
+}
+
 export interface ExportResult {
   outputPath: string;
   integrityReport: IntegrityReport;
+  pdf?: PdfExportMeta | null;
+  pdfDegradedWarning?: string | null;
 }
 
 export interface FontCheckItem {
@@ -228,6 +241,7 @@ export interface DuanwenApi {
   restoreAutosave?(): Promise<IngestResult | null>;
   discardAutosave?(): Promise<{ discarded: boolean }>;
   setIncognito?(enabled: boolean): Promise<{ incognito: boolean }>;
+  previewPages?(ir: OfficialDocumentIR, sessionDir?: string): Promise<PreviewPagesResult>;
   exportDocx(
     ir: OfficialDocumentIR,
     defaultFileName?: string,
