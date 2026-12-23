@@ -1,56 +1,20 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { OutlinePanel } from './components/OutlinePanel';
 import { ReviewPanel } from './components/ReviewPanel';
+import { RoleCapsule } from './components/RoleCapsule';
+import {
+  EMPTY_HISTORY,
+  mergeWithPreviousTextBlock,
+  pushHistory,
+  redoHistory,
+  resetHistory,
+  splitTextBlock,
+  undoHistory,
+  updateBlockRole,
+  type IrHistoryState,
+} from './history';
+import { paperClassForRole } from './roles';
 import type { BlockRole, BodyBlock, InlineSpan, OfficialDocumentIR } from './types';
-
-const ROLE_LABELS: Record<BlockRole, string> = {
-  body: '正文',
-  h1: '一级标题',
-  h2: '二级标题',
-  h3: '三级标题',
-  h4: '四级标题',
-  numbered_point: '条款要点',
-  dash_point: '条目要点',
-  attachment_list: '附件说明',
-  figure_caption: '图题',
-  table_caption: '表题',
-  doc_type: '文种',
-  main_title: '主标题',
-  subtitle: '副标题',
-  author_org: '署名单位',
-  doc_date_header: '文首日期',
-  addressee: '主送机关',
-  signature_org: '落款单位',
-  signature_date: '成文日期',
-  postscript: '附注',
-};
-
-function paperClassForRole(role: BlockRole): string {
-  switch (role) {
-    case 'main_title':
-      return 'paper-main-title';
-    case 'subtitle':
-    case 'author_org':
-    case 'doc_date_header':
-      return 'paper-h2 text-center !indent-0 !font-normal';
-    case 'h1':
-      return 'paper-h1';
-    case 'h2':
-      return 'paper-h2';
-    case 'h3':
-      return 'paper-h3';
-    case 'h4':
-      return 'paper-h4';
-    case 'addressee':
-    case 'doc_type':
-      return 'paper-body !indent-0';
-    case 'signature_org':
-    case 'signature_date':
-      return 'paper-body text-right !indent-0';
-    default:
-      return 'paper-body';
-  }
-}
 
 function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNode {
   if (!spans || spans.length === 0) {
@@ -91,119 +55,6 @@ function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNo
   return nodes;
 }
 
-function renderBodyBlock(block: BodyBlock, activeBlockId: string | null): React.ReactNode {
-  const isActive = block.id === activeBlockId;
-  const activeRing = isActive ? 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30' : '';
-
-  switch (block.kind) {
-    case 'text': {
-      const hasTrackChange = (block.diagnostics ?? []).some(
-        (d) => d.code === 'UNACCEPTED_TRACK_CHANGES',
-      );
-      return (
-        <div
-          key={block.id}
-          data-block-id={block.id}
-          data-testid={`block-${block.role}`}
-          className={`group relative flex items-baseline gap-3 px-1 py-0.5 ${activeRing}`}
-        >
-          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">
-            {ROLE_LABELS[block.role] ?? '正文'}
-          </span>
-          <div className="flex-1">
-            <p className={`text-[#1E293B] ${paperClassForRole(block.role)}`}>
-              {renderInlineSpans(block.content, block.spans)}
-            </p>
-            {hasTrackChange && (
-              <span
-                data-testid="track-changes-warning"
-                className="mt-1 inline-block rounded bg-[#B91C1C]/10 px-2 py-0.5 text-xs font-medium text-[#B91C1C]"
-              >
-                含未接受修订记录，建议先在原文档中确认
-              </span>
-            )}
-          </div>
-        </div>
-      );
-    }
-    case 'embedded_table':
-      return (
-        <div
-          key={block.id}
-          data-block-id={block.id}
-          data-testid="card-embedded-table"
-          className={`my-2 flex items-start gap-3 px-1 ${activeRing}`}
-        >
-          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">表格</span>
-          <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
-            <div className="font-semibold">
-              内嵌表格 · {block.rows} 行 × {block.cols} 列（只读保留，导出自动适配版心）
-            </div>
-            {block.previewSummary && (
-              <div className="mt-1 truncate text-[#334155]">表头摘要：{block.previewSummary}</div>
-            )}
-          </div>
-        </div>
-      );
-    case 'embedded_image':
-      return (
-        <div
-          key={block.id}
-          data-block-id={block.id}
-          data-testid="card-embedded-image"
-          className={`my-2 flex items-start gap-3 px-1 ${activeRing}`}
-        >
-          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">插图</span>
-          <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
-            <div className="font-semibold">
-              内嵌插图 · {block.widthPx} × {block.heightPx} 像素（只读保留，导出按版心居中适配）
-            </div>
-          </div>
-        </div>
-      );
-    case 'embedded_formula':
-      return (
-        <div
-          key={block.id}
-          data-block-id={block.id}
-          data-testid="card-embedded-formula"
-          className={`my-2 flex items-start gap-3 px-1 ${activeRing}`}
-        >
-          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">公式</span>
-          <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
-            <div className="font-semibold">数学公式（只读原样保留）</div>
-            {block.previewText && (
-              <div className="mt-1 font-mono text-[#334155]">{block.previewText}</div>
-            )}
-          </div>
-        </div>
-      );
-    case 'raw_passthrough':
-      return (
-        <div
-          key={block.id}
-          data-block-id={block.id}
-          data-testid="card-raw-passthrough"
-          className={`my-2 flex items-start gap-3 px-1 ${activeRing}`}
-        >
-          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">
-            复杂元素
-          </span>
-          <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
-            <div className="font-semibold">复杂排版元素（原样保留，不修改内容）</div>
-            {block.relatedAssets.length > 0 && (
-              <div className="mt-1 text-[#334155]">
-                已完整保留 {block.relatedAssets.length} 项关联图文素材
-              </div>
-            )}
-          </div>
-        </div>
-      );
-    default:
-      return null;
-  }
-}
-
 type LeftTab = 'import' | 'outline' | 'review';
 type StatusTone = 'idle' | 'ok' | 'error';
 
@@ -211,7 +62,7 @@ export function App() {
   const [leftTab, setLeftTab] = useState<LeftTab>('import');
   const [draftText, setDraftText] = useState('');
   const [stripLeadingIndent, setStripLeadingIndent] = useState(true);
-  const [ir, setIr] = useState<OfficialDocumentIR | null>(null);
+  const [history, setHistory] = useState<IrHistoryState>(EMPTY_HISTORY);
   const [sessionDir, setSessionDir] = useState<string | undefined>(undefined);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
@@ -219,6 +70,7 @@ export function App() {
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
 
   const api = window.duanwenApi;
+  const ir = history.present;
   const blocks = ir?.bodyBlocks ?? [];
   const reviewFixes = ir?.reviewFixes ?? [];
 
@@ -228,6 +80,90 @@ export function App() {
       (sum, b) => sum + (b.kind === 'text' ? (b.diagnostics?.length ?? 0) : 0),
       0,
     );
+
+  const commitIrChange = useCallback((nextIr: OfficialDocumentIR) => {
+    setHistory((prev) => pushHistory(prev, nextIr));
+  }, []);
+
+  const handleRoleChange = useCallback(
+    (blockId: string, role: BlockRole) => {
+      if (!ir) return;
+      commitIrChange(updateBlockRole(ir, blockId, role));
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleSplitActive = useCallback(() => {
+    if (!ir || !activeBlockId) return;
+    const next = splitTextBlock(ir, activeBlockId);
+    if (next !== ir) {
+      commitIrChange(next);
+      setStatusTone('ok');
+      setStatusMessage('已拆分为独立段落');
+    }
+  }, [ir, activeBlockId, commitIrChange]);
+
+  const handleMergeActive = useCallback(() => {
+    if (!ir || !activeBlockId) return;
+    const next = mergeWithPreviousTextBlock(ir, activeBlockId);
+    if (next !== ir) {
+      commitIrChange(next);
+      setStatusTone('ok');
+      setStatusMessage('已合并至上一段');
+    }
+  }, [ir, activeBlockId, commitIrChange]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'INPUT' ||
+          target.isContentEditable);
+      if (inInput || busyLabel) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setHistory((prev) => (e.shiftKey ? redoHistory(prev) : undoHistory(prev)));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        setHistory((prev) => redoHistory(prev));
+        return;
+      }
+
+      if (!ir || !activeBlockId) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleSplitActive();
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const keyMap: Record<string, BlockRole> = {
+          '0': 'body',
+          '1': 'h1',
+          '2': 'h2',
+          '3': 'h3',
+          '4': 'h4',
+          t: 'main_title',
+          T: 'main_title',
+        };
+        if (keyMap[e.key]) {
+          e.preventDefault();
+          handleRoleChange(activeBlockId, keyMap[e.key]);
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          handleMergeActive();
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [ir, activeBlockId, busyLabel, handleRoleChange, handleSplitActive, handleMergeActive]);
 
   function handleJumpToBlock(blockId: string) {
     setActiveBlockId(blockId);
@@ -251,8 +187,9 @@ export function App() {
     setBusyLabel('正在解析文档…');
     try {
       const res = await api.ingestText(draftText, stripLeadingIndent);
-      setIr(res.ir);
+      setHistory(resetHistory(res.ir));
       setSessionDir(res.sessionDir);
+      setActiveBlockId(res.ir.bodyBlocks[0]?.id ?? null);
       setStatusTone('ok');
       setStatusMessage(
         `已完成识别：共 ${res.ir.bodyBlocks.length} 项内容，${res.ir.sourceFingerprint.visibleCharCount} 字`,
@@ -280,8 +217,9 @@ export function App() {
     try {
       const ingestFn = api.ingestFile ?? api.ingestTxtFile;
       const res = await ingestFn(filePath, stripLeadingIndent);
-      setIr(res.ir);
+      setHistory(resetHistory(res.ir));
       setSessionDir(res.sessionDir);
+      setActiveBlockId(res.ir.bodyBlocks[0]?.id ?? null);
       setStatusTone('ok');
       setStatusMessage(
         `已导入文件：共 ${res.ir.bodyBlocks.length} 项内容，${res.ir.sourceFingerprint.visibleCharCount} 字`,
@@ -301,7 +239,7 @@ export function App() {
     setBusyLabel(action === 'accept' ? '正在应用修改建议…' : '正在更新体检列表…');
     try {
       const res = await api.applyReviewFix(ir, fixId, action);
-      setIr(res.ir);
+      commitIrChange(res.ir);
       setStatusTone('ok');
       setStatusMessage(action === 'accept' ? '已采纳该条修改建议' : '已忽略该条修改建议');
     } catch (err) {
@@ -337,6 +275,107 @@ export function App() {
     }
   }
 
+  function renderBlock(block: BodyBlock) {
+    const isActive = block.id === activeBlockId;
+    const activeRing = isActive ? 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30' : '';
+
+    switch (block.kind) {
+      case 'text': {
+        const hasTrackChange = (block.diagnostics ?? []).some(
+          (d) => d.code === 'UNACCEPTED_TRACK_CHANGES',
+        );
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid={`block-${block.role}`}
+            onClick={() => setActiveBlockId(block.id)}
+            className={`group relative cursor-pointer px-1 py-0.5 ${activeRing}`}
+          >
+            <RoleCapsule
+              blockId={block.id}
+              role={block.role}
+              isActive={isActive}
+              onSelectRole={(nextRole) => handleRoleChange(block.id, nextRole)}
+            />
+            <p className={`text-[#1E293B] ${paperClassForRole(block.role)}`}>
+              {renderInlineSpans(block.content, block.spans)}
+            </p>
+            {hasTrackChange && (
+              <span
+                data-testid="track-changes-warning"
+                className="mt-1 inline-block rounded bg-[#B91C1C]/10 px-2 py-0.5 text-xs font-medium text-[#B91C1C]"
+              >
+                含未接受修订记录，建议先在原文档中确认
+              </span>
+            )}
+          </div>
+        );
+      }
+      case 'embedded_table':
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="card-embedded-table"
+            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
+          >
+            <div className="font-semibold">
+              内嵌表格 · {block.rows} 行 × {block.cols} 列（只读保留，导出自动适配版心）
+            </div>
+            {block.previewSummary && (
+              <div className="mt-1 truncate text-[#334155]">表头摘要：{block.previewSummary}</div>
+            )}
+          </div>
+        );
+      case 'embedded_image':
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="card-embedded-image"
+            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
+          >
+            <div className="font-semibold">
+              内嵌插图 · {block.widthPx} × {block.heightPx} 像素（只读保留，导出按版心居中适配）
+            </div>
+          </div>
+        );
+      case 'embedded_formula':
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="card-embedded-formula"
+            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
+          >
+            <div className="font-semibold">数学公式（只读原样保留）</div>
+            {block.previewText && (
+              <div className="mt-1 font-mono text-[#334155]">{block.previewText}</div>
+            )}
+          </div>
+        );
+      case 'raw_passthrough':
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="card-raw-passthrough"
+            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
+          >
+            <div className="font-semibold">复杂排版元素（原样保留，不修改内容）</div>
+            {block.relatedAssets.length > 0 && (
+              <div className="mt-1 text-[#334155]">
+                已完整保留 {block.relatedAssets.length} 项关联图文素材
+              </div>
+            )}
+          </div>
+        );
+      default:
+        return null;
+    }
+  }
+
   return (
     <div className="flex h-screen flex-col bg-[#FAF9F6] text-[#1E293B]">
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#CBD5E1] bg-white px-5">
@@ -350,7 +389,23 @@ export function App() {
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setHistory((prev) => undoHistory(prev))}
+            disabled={history.past.length === 0 || Boolean(busyLabel)}
+            className="min-w-[60px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+          >
+            撤销
+          </button>
+          <button
+            type="button"
+            onClick={() => setHistory((prev) => redoHistory(prev))}
+            disabled={history.future.length === 0 || Boolean(busyLabel)}
+            className="min-w-[60px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+          >
+            重做
+          </button>
           <button
             type="button"
             onClick={handlePickSourceFile}
@@ -363,7 +418,7 @@ export function App() {
             type="button"
             onClick={handleExportDocx}
             disabled={!ir || Boolean(busyLabel)}
-            className="min-w-[128px] rounded bg-[#B91C1C] px-4 py-1.5 text-sm font-medium text-white hover:bg-[#991B1B] disabled:opacity-40"
+            className="min-w-[132px] rounded bg-[#B91C1C] px-4 py-1.5 text-sm font-medium text-white hover:bg-[#991B1B] disabled:opacity-40"
           >
             {busyLabel === '正在排版并校验内容完整性…' ? '正在导出…' : '导出 Word 文档'}
           </button>
@@ -372,7 +427,11 @@ export function App() {
 
       <div className="relative flex min-h-0 flex-1">
         <aside className="flex w-80 shrink-0 flex-col border-r border-[#CBD5E1] bg-white">
-          <div role="tablist" aria-label="左侧控制栏" className="grid grid-cols-3 border-b border-[#CBD5E1]">
+          <div
+            role="tablist"
+            aria-label="左侧控制栏"
+            className="grid grid-cols-3 border-b border-[#CBD5E1]"
+          >
             <button
               type="button"
               role="tab"
@@ -413,9 +472,7 @@ export function App() {
               <span>体检</span>
               <span
                 className={`inline-flex min-w-[18px] justify-center rounded-full px-1 text-[10px] ${
-                  pendingReviewCount > 0
-                    ? 'bg-[#B91C1C] text-white'
-                    : 'invisible'
+                  pendingReviewCount > 0 ? 'bg-[#B91C1C] text-white' : 'invisible'
                 }`}
               >
                 {pendingReviewCount}
@@ -473,7 +530,7 @@ export function App() {
           </div>
         </aside>
 
-        <main className="flex-1 overflow-y-auto p-8">
+        <main className="flex-1 overflow-y-auto py-8 pl-28 pr-8">
           <div
             data-testid="a4-paper"
             className="mx-auto min-h-[780px] max-w-[794px] border border-[#CBD5E1] bg-white px-16 py-14"
@@ -483,9 +540,7 @@ export function App() {
                 请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面
               </div>
             ) : (
-              <div className="space-y-1">
-                {blocks.map((block) => renderBodyBlock(block, activeBlockId))}
-              </div>
+              <div className="space-y-1">{blocks.map((block) => renderBlock(block))}</div>
             )}
           </div>
         </main>
@@ -514,7 +569,9 @@ export function App() {
         >
           {statusMessage}
         </span>
-        <span className="text-[#64748B]">本地离线 · 内容零增删守卫已启用</span>
+        <span className="text-[#64748B]">
+          快捷键：1–4 标题 · 0 正文 · T 主标题 · Ctrl+Z 撤销
+        </span>
       </footer>
     </div>
   );
