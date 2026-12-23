@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { LayoutPanel } from './components/LayoutPanel';
 import { OutlinePanel } from './components/OutlinePanel';
 import { ReviewPanel } from './components/ReviewPanel';
 import { RoleCapsule } from './components/RoleCapsule';
@@ -14,7 +15,30 @@ import {
   type IrHistoryState,
 } from './history';
 import { paperClassForRole } from './roles';
-import type { BlockRole, BodyBlock, InlineSpan, OfficialDocumentIR } from './types';
+import type {
+  BlockRole,
+  BodyBlock,
+  FooterStampBlock,
+  HeaderBlock,
+  InlineSpan,
+  OfficialDocumentIR,
+  ProfileSummary,
+} from './types';
+
+const DEFAULT_PROFILES: ProfileSummary[] = [
+  {
+    profileId: 'by-xz-41-a-2020',
+    displayName: '公司内部报告 / 讲义（BY/XZ-41-A-2020）',
+    headerBlockDefaultEnabled: false,
+    footerStampDefaultEnabled: false,
+  },
+  {
+    profileId: 'gbt-9704-2012',
+    displayName: '党政机关公文（GB/T 9704-2012）',
+    headerBlockDefaultEnabled: true,
+    footerStampDefaultEnabled: true,
+  },
+];
 
 function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNode {
   if (!spans || spans.length === 0) {
@@ -55,11 +79,12 @@ function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNo
   return nodes;
 }
 
-type LeftTab = 'import' | 'outline' | 'review';
+type LeftTab = 'import' | 'outline' | 'review' | 'layout';
 type StatusTone = 'idle' | 'ok' | 'error';
 
 export function App() {
   const [leftTab, setLeftTab] = useState<LeftTab>('import');
+  const [profiles, setProfiles] = useState<ProfileSummary[]>(DEFAULT_PROFILES);
   const [draftText, setDraftText] = useState('');
   const [stripLeadingIndent, setStripLeadingIndent] = useState(true);
   const [history, setHistory] = useState<IrHistoryState>(EMPTY_HISTORY);
@@ -84,6 +109,143 @@ export function App() {
   const commitIrChange = useCallback((nextIr: OfficialDocumentIR) => {
     setHistory((prev) => pushHistory(prev, nextIr));
   }, []);
+
+  useEffect(() => {
+    if (!api?.listProfiles) return;
+    void api
+      .listProfiles()
+      .then((res) => {
+        if (res?.presets?.length) {
+          setProfiles(res.presets);
+        }
+      })
+      .catch(() => {});
+  }, [api]);
+
+  const handleChangeProfile = useCallback(
+    (profileId: string) => {
+      if (!ir) return;
+      commitIrChange({ ...ir, profileId });
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleImportProfile = useCallback(async () => {
+    if (!api?.importProfile) return;
+    setBusyLabel('正在导入自定义规范…');
+    try {
+      const res = await api.importProfile();
+      if (res?.profile) {
+        setProfiles((prev) => [
+          ...prev.filter((p) => p.profileId !== res.profile.profileId),
+          res.profile,
+        ]);
+        if (ir) {
+          commitIrChange({ ...ir, profileId: res.profile.profileId });
+        }
+        setStatusTone('ok');
+        setStatusMessage(`已导入规范预设：${res.profile.displayName}`);
+      }
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '导入规范失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }, [api, ir, commitIrChange]);
+
+  const handleToggleNativeNumbering = useCallback(
+    (enabled: boolean) => {
+      if (!ir) return;
+      commitIrChange({
+        ...ir,
+        exportOptions: {
+          packageMode: ir.exportOptions?.packageMode ?? 'merged_single_doc',
+          emitNativeNumbering: enabled,
+          generatePdf: ir.exportOptions?.generatePdf ?? false,
+          comEnginePriority: ir.exportOptions?.comEnginePriority ?? 'wps_first',
+        },
+      });
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleUpdateHeader = useCallback(
+    (headerBlock: HeaderBlock) => {
+      if (!ir) return;
+      commitIrChange({ ...ir, headerBlock });
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleToggleFooterStamp = useCallback(
+    (enabled: boolean) => {
+      if (!ir) return;
+      const existingIdx = ir.bodyBlocks.findIndex((b) => b.kind === 'footer_stamp');
+      if (enabled) {
+        if (existingIdx >= 0) {
+          const nextBlocks = ir.bodyBlocks.map((b, i) =>
+            i === existingIdx && b.kind === 'footer_stamp' ? { ...b, enabled: true } : b,
+          );
+          commitIrChange({ ...ir, bodyBlocks: nextBlocks });
+        } else {
+          const newFooter: FooterStampBlock = {
+            id: 'blk_footer_stamp',
+            kind: 'footer_stamp',
+            enabled: true,
+            ccOrg: '',
+            printingOrg: '',
+            printingDate: '',
+            insertSectionBreakAfter: true,
+          };
+          commitIrChange({ ...ir, bodyBlocks: [...ir.bodyBlocks, newFooter] });
+        }
+      } else if (existingIdx >= 0) {
+        commitIrChange({
+          ...ir,
+          bodyBlocks: ir.bodyBlocks.filter((_, i) => i !== existingIdx),
+        });
+      }
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleUpdateFooterStamp = useCallback(
+    (patch: Partial<FooterStampBlock>) => {
+      if (!ir) return;
+      const nextBlocks = ir.bodyBlocks.map((b) =>
+        b.kind === 'footer_stamp' ? { ...b, ...patch } : b,
+      );
+      commitIrChange({ ...ir, bodyBlocks: nextBlocks });
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleMoveFooterStamp = useCallback(
+    (direction: 'up' | 'down' | 'after_active' | 'end') => {
+      if (!ir) return;
+      const idx = ir.bodyBlocks.findIndex((b) => b.kind === 'footer_stamp');
+      if (idx === -1) return;
+      const nextBlocks = [...ir.bodyBlocks];
+      const [footer] = nextBlocks.splice(idx, 1);
+
+      let target = idx;
+      if (direction === 'up') {
+        target = Math.max(0, idx - 1);
+      } else if (direction === 'down') {
+        target = Math.min(nextBlocks.length, idx + 1);
+      } else if (direction === 'end') {
+        target = nextBlocks.length;
+      } else if (direction === 'after_active' && activeBlockId) {
+        const activeIdx = nextBlocks.findIndex((b) => b.id === activeBlockId);
+        target = activeIdx >= 0 ? activeIdx + 1 : nextBlocks.length;
+      }
+
+      nextBlocks.splice(target, 0, footer);
+      commitIrChange({ ...ir, bodyBlocks: nextBlocks });
+    },
+    [ir, activeBlockId, commitIrChange],
+  );
 
   const handleRoleChange = useCallback(
     (blockId: string, role: BlockRole) => {
@@ -371,6 +533,53 @@ export function App() {
             )}
           </div>
         );
+      case 'footer_stamp': {
+        if (!block.enabled) return null;
+        const idx = blocks.findIndex((b) => b.id === block.id);
+        const hasFollowing = idx >= 0 && idx + 1 < blocks.length;
+        return (
+          <div key={block.id} data-block-id={block.id} data-testid="block-footer-stamp" className="my-4">
+            <div className="border-y-2 border-[#1E293B] py-2 text-xs text-[#1E293B]">
+              <div className="mb-1 flex items-center justify-between text-[11px] text-[#64748B]">
+                <span>版记区域（可上下移动）</span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleMoveFooterStamp('up')}
+                    className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 hover:border-[#1E293B]"
+                  >
+                    上移
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMoveFooterStamp('down')}
+                    className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 hover:border-[#1E293B]"
+                  >
+                    下移
+                  </button>
+                </div>
+              </div>
+              {block.ccOrg?.trim() && (
+                <div className="border-b border-[#CBD5E1] py-1">抄送：{block.ccOrg}。</div>
+              )}
+              <div className="flex justify-between pt-1">
+                <span>{block.printingOrg?.trim() || '（待填写印发机关）'}</span>
+                <span>{block.printingDate?.trim() ? `${block.printingDate}印发` : '（待填写印发日期）'}</span>
+              </div>
+            </div>
+            {hasFollowing && block.insertSectionBreakAfter && (
+              <div
+                data-testid="footer-section-break-hint"
+                className="mt-2 flex items-center gap-2 text-[11px] text-[#B91C1C]"
+              >
+                <span className="h-px flex-1 border-t border-dashed border-[#B91C1C]" />
+                <span>下一页分节 · 所附文件另起一页</span>
+                <span className="h-px flex-1 border-t border-dashed border-[#B91C1C]" />
+              </div>
+            )}
+          </div>
+        );
+      }
       default:
         return null;
     }
@@ -385,7 +594,8 @@ export function App() {
           </div>
           <span className="text-base font-semibold tracking-wide text-[#1E293B]">端文</span>
           <span className="border-l border-[#CBD5E1] pl-3 text-xs text-[#334155]">
-            公司内部报告（BY/XZ-41-A-2020）
+            {profiles.find((p) => p.profileId === (ir?.profileId ?? 'by-xz-41-a-2020'))
+              ?.displayName ?? '公司内部报告（BY/XZ-41-A-2020）'}
           </span>
         </div>
 
@@ -430,7 +640,7 @@ export function App() {
           <div
             role="tablist"
             aria-label="左侧控制栏"
-            className="grid grid-cols-3 border-b border-[#CBD5E1]"
+            className="grid grid-cols-4 border-b border-[#CBD5E1]"
           >
             <button
               type="button"
@@ -477,6 +687,19 @@ export function App() {
               >
                 {pendingReviewCount}
               </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leftTab === 'layout'}
+              onClick={() => setLeftTab('layout')}
+              className={`py-2.5 text-xs font-medium ${
+                leftTab === 'layout'
+                  ? 'border-b-2 border-[#B91C1C] text-[#B91C1C]'
+                  : 'text-[#334155] hover:bg-[#FAF9F6]'
+              }`}
+            >
+              版式
             </button>
           </div>
 
@@ -527,6 +750,21 @@ export function App() {
                 onHandleFix={handleReviewFix}
               />
             )}
+
+            {leftTab === 'layout' && (
+              <LayoutPanel
+                ir={ir}
+                profiles={profiles}
+                activeBlockId={activeBlockId}
+                onChangeProfile={handleChangeProfile}
+                onImportProfile={handleImportProfile}
+                onToggleNativeNumbering={handleToggleNativeNumbering}
+                onUpdateHeader={handleUpdateHeader}
+                onToggleFooterStamp={handleToggleFooterStamp}
+                onUpdateFooterStamp={handleUpdateFooterStamp}
+                onMoveFooterStamp={handleMoveFooterStamp}
+              />
+            )}
           </div>
         </aside>
 
@@ -535,6 +773,21 @@ export function App() {
             data-testid="a4-paper"
             className="mx-auto min-h-[780px] max-w-[794px] border border-[#CBD5E1] bg-white px-16 py-14"
           >
+            {ir?.headerBlock?.enabled && (
+              <div
+                data-testid="red-head-preview"
+                className="mb-6 border-b-2 border-[#B91C1C] pb-3 text-center"
+              >
+                {ir.headerBlock.issuingOrgBanner?.trim() && (
+                  <div className="text-2xl font-bold tracking-widest text-[#B91C1C]">
+                    {ir.headerBlock.issuingOrgBanner}
+                  </div>
+                )}
+                {ir.headerBlock.docNumber?.trim() && (
+                  <div className="mt-1.5 text-sm text-[#1E293B]">{ir.headerBlock.docNumber}</div>
+                )}
+              </div>
+            )}
             {blocks.length === 0 ? (
               <div className="flex h-64 items-center justify-center text-sm text-[#334155]">
                 请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面

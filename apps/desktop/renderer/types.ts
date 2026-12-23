@@ -77,13 +77,41 @@ export interface RawPassthroughBlock {
   summary?: string | null;
 }
 
+export interface FooterStampBlock {
+  id: string;
+  kind: 'footer_stamp';
+  enabled: boolean;
+  ccOrg?: string | null;
+  printingOrg?: string | null;
+  printingDate?: string | null;
+  insertSectionBreakAfter: boolean;
+}
+
 export type BodyBlock =
   | TextBlock
   | EmbeddedTableBlock
   | EmbeddedImageBlock
   | EmbeddedFormulaBlock
   | RawPassthroughBlock
-  | { id: string; kind: 'footer_stamp' };
+  | FooterStampBlock;
+
+export interface HeaderBlock {
+  enabled: boolean;
+  templateId?: string | null;
+  copyNumber?: string | null;
+  securityLevel?: string | null;
+  urgency?: string | null;
+  issuingOrgBanner?: string | null;
+  docNumber?: string | null;
+  signatory?: string | null;
+}
+
+export interface ExportOptions {
+  packageMode: 'merged_single_doc' | 'main_doc_plus_renamed_folder' | 'main_doc_plus_zip' | string;
+  emitNativeNumbering: boolean;
+  generatePdf: boolean;
+  comEnginePriority: 'wps_first' | 'office_first' | string;
+}
 
 export interface SourceFingerprint {
   visibleCharSha256: string;
@@ -116,8 +144,25 @@ export interface OfficialDocumentIR {
   profileId: string;
   sourceFingerprint: SourceFingerprint;
   userExplicitEditsCount: number;
+  headerBlock?: HeaderBlock;
   bodyBlocks: BodyBlock[];
   reviewFixes?: ReviewFix[];
+  exportOptions?: ExportOptions;
+}
+
+export interface ProfileSummary {
+  profileId: string;
+  displayName: string;
+  headerBlockDefaultEnabled?: boolean;
+  footerStampDefaultEnabled?: boolean;
+}
+
+export interface HeaderTemplate {
+  id: string;
+  name: string;
+  issuingOrgBanner: string;
+  docNumber: string;
+  signatory: string;
 }
 
 export interface IngestResult {
@@ -139,6 +184,8 @@ export interface ExportResult {
 }
 
 export interface DuanwenApi {
+  listProfiles?(): Promise<{ presets: ProfileSummary[] }>;
+  importProfile?(): Promise<{ profile: ProfileSummary } | null>;
   ingestText(text: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
   ingestFile?(filePath: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
   ingestTxtFile(filePath: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;

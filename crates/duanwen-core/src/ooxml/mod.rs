@@ -2,12 +2,15 @@ pub mod elements;
 mod parts;
 
 use crate::integrity::{verify_exported_docx, IntegrityReport, IntegrityViolation};
-use crate::ir::{BlockRole, BodyBlock, OfficialDocumentIR, TextBlock};
+use crate::ir::{BlockRole, BodyBlock, FooterStampBlock, HeaderBlock, OfficialDocumentIR, TextBlock};
 use crate::ooxml::elements::{
     render_embedded_formula, render_embedded_image, render_embedded_table, render_raw_passthrough,
     split_text_by_spans, PackageResources,
 };
 use crate::profile::{get_builtin_profile, ProfileError, RegulationProfile};
+use crate::review::{
+    expected_fingerprint_for_export, footer_stamp_rendered_lines, header_block_rendered_lines,
+};
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::Writer;
 use std::fs::File;
@@ -41,13 +44,22 @@ pub fn export_docx_guarded(
     export_docx_guarded_with_session(ir, None, output_path)
 }
 
-/// 阶段 6 + 阶段 6.5 原子导出：先写入临时文件，校验通过后才原子替换目标路径
 pub fn export_docx_guarded_with_session(
     ir: &OfficialDocumentIR,
     session_dir: Option<&Path>,
     output_path: &Path,
 ) -> Result<IntegrityReport, ExportError> {
     let profile = get_builtin_profile(&ir.profile_id)?;
+    export_docx_guarded_with_profile(ir, &profile, session_dir, output_path)
+}
+
+/// 阶段 6 + 阶段 6.5 原子导出（支持自定义 Profile）：先写临时文件，校验通过后才原子替换目标路径
+pub fn export_docx_guarded_with_profile(
+    ir: &OfficialDocumentIR,
+    profile: &RegulationProfile,
+    session_dir: Option<&Path>,
+    output_path: &Path,
+) -> Result<IntegrityReport, ExportError> {
     let parent_dir = output_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -55,13 +67,13 @@ pub fn export_docx_guarded_with_session(
     std::fs::create_dir_all(parent_dir)?;
 
     let temp_path = parent_dir.join(format!(".duanwen_tmp_{}.docx", Uuid::new_v4()));
-    let write_res = write_docx_file(ir, &profile, session_dir, &temp_path);
+    let write_res = write_docx_file(ir, profile, session_dir, &temp_path);
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&temp_path);
         return Err(err);
     }
 
-    let expected = crate::review::expected_fingerprint_for_export(ir);
+    let expected = expected_fingerprint_for_export(ir);
     match verify_exported_docx(&expected, &temp_path, &[]) {
         Ok(report) => {
             if output_path.exists() {
@@ -86,19 +98,23 @@ pub fn write_docx_file(
     session_dir: Option<&Path>,
     dest_path: &Path,
 ) -> Result<(), ExportError> {
-    let mut resources = PackageResources::new(5);
-    let document_xml = build_document_xml(ir, profile, session_dir, &mut resources)?;
+    let include_numbering = ir.export_options.emit_native_numbering;
+    let mut resources = PackageResources::new(if include_numbering { 6 } else { 5 });
+    let (document_xml, section_count) = build_document_xml(ir, profile, session_dir, &mut resources)?;
 
     let file = File::create(dest_path)?;
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     let entries: [(&str, String); 7] = [
-        ("[Content_Types].xml", parts::content_types_xml(&resources.extensions)),
+        (
+            "[Content_Types].xml",
+            parts::content_types_xml(&resources.extensions, include_numbering),
+        ),
         ("_rels/.rels", parts::root_rels_xml()),
         (
             "word/_rels/document.xml.rels",
-            parts::document_rels_xml(&resources.extra_rels),
+            parts::document_rels_xml(&resources.extra_rels, include_numbering),
         ),
         ("word/styles.xml", parts::styles_xml(profile)),
         ("word/settings.xml", parts::settings_xml(profile)),
@@ -109,6 +125,10 @@ pub fn write_docx_file(
     for (name, content) in entries {
         zip.start_file(name, options)?;
         zip.write_all(content.as_bytes())?;
+    }
+    if include_numbering {
+        zip.start_file("word/numbering.xml", options)?;
+        zip.write_all(parts::numbering_xml(section_count).as_bytes())?;
     }
 
     for (zip_path, bytes) in &resources.extra_files {
@@ -127,7 +147,7 @@ fn build_document_xml(
     profile: &RegulationProfile,
     session_dir: Option<&Path>,
     resources: &mut PackageResources,
-) -> Result<String, ExportError> {
+) -> Result<(String, u32), ExportError> {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer
         .write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("yes"))))
@@ -153,9 +173,21 @@ fn build_document_xml(
         .write_event(Event::Start(BytesStart::new("w:body")))
         .map_err(|e| ExportError::Xml(e.to_string()))?;
 
-    for block in &ir.body_blocks {
+    write_header_block(&mut writer, &ir.header_block, profile)?;
+
+    let total_blocks = ir.body_blocks.len();
+    let mut active_num_id: u32 = 1;
+    let mut num_counters: [u32; 4] = [0; 4];
+    for (idx, block) in ir.body_blocks.iter().enumerate() {
         match block {
-            BodyBlock::Text(tb) => write_text_paragraph(&mut writer, tb, profile)?,
+            BodyBlock::Text(tb) => write_text_paragraph(
+                &mut writer,
+                tb,
+                profile,
+                ir.export_options.emit_native_numbering,
+                active_num_id,
+                &mut num_counters,
+            )?,
             BodyBlock::EmbeddedTable(tbl) => {
                 let raw = render_embedded_table(tbl, session_dir)?;
                 writer.get_mut().write_all(raw.as_bytes())?;
@@ -172,13 +204,18 @@ fn build_document_xml(
                 let raw = render_raw_passthrough(raw_blk, session_dir, resources)?;
                 writer.get_mut().write_all(raw.as_bytes())?;
             }
-            BodyBlock::FooterStamp(_) => {
-                // Movable footer stamp rendering lands in T5
+            BodyBlock::FooterStamp(fs) => {
+                let has_following_blocks = idx + 1 < total_blocks;
+                write_footer_stamp(&mut writer, fs, profile, has_following_blocks)?;
+                if fs.enabled && fs.insert_section_break_after && has_following_blocks {
+                    active_num_id += 1;
+                    num_counters = [0; 4];
+                }
             }
         }
     }
 
-    write_sect_pr(&mut writer, profile)?;
+    write_sect_pr(&mut writer, profile, false)?;
 
     writer
         .write_event(Event::End(BytesEnd::new("w:body")))
@@ -188,7 +225,216 @@ fn build_document_xml(
         .map_err(|e| ExportError::Xml(e.to_string()))?;
 
     let bytes = writer.into_inner().into_inner();
-    String::from_utf8(bytes).map_err(|e| ExportError::Xml(e.to_string()))
+    let xml = String::from_utf8(bytes).map_err(|e| ExportError::Xml(e.to_string()))?;
+    Ok((xml, active_num_id))
+}
+
+fn write_header_block(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    header: &HeaderBlock,
+    profile: &RegulationProfile,
+) -> Result<(), ExportError> {
+    let lines = header_block_rendered_lines(header);
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let banner = header.issuing_org_banner.as_deref().map(str::trim);
+    let last_idx = lines.len() - 1;
+    for (idx, line) in lines.iter().enumerate() {
+        let is_banner = banner.is_some_and(|b| !b.is_empty() && b == line.as_str());
+        let align = if is_banner || idx == last_idx { "center" } else { "left" };
+        let font = if is_banner { "方正小标宋简体" } else { "仿宋_GB2312" };
+        let half_pt = if is_banner { "72" } else { "32" };
+        let color = if is_banner { Some("B91C1C") } else { None };
+        let bottom_border = if idx == last_idx {
+            Some(("single", "18", "B91C1C"))
+        } else {
+            None
+        };
+        write_simple_styled_para(
+            writer,
+            line,
+            align,
+            font,
+            &profile.latin_font,
+            half_pt,
+            color,
+            None,
+            bottom_border,
+        )?;
+    }
+    Ok(())
+}
+
+fn write_footer_stamp(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    footer: &FooterStampBlock,
+    profile: &RegulationProfile,
+    has_following_blocks: bool,
+) -> Result<(), ExportError> {
+    let lines = footer_stamp_rendered_lines(footer);
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let last_idx = lines.len() - 1;
+    for (idx, line) in lines.iter().enumerate() {
+        let top_border = if idx == 0 {
+            Some(("single", "12", "000000"))
+        } else {
+            Some(("single", "6", "000000"))
+        };
+        let bottom_border = if idx == last_idx {
+            Some(("single", "12", "000000"))
+        } else {
+            None
+        };
+        write_simple_styled_para(
+            writer,
+            line,
+            "both",
+            "仿宋_GB2312",
+            &profile.latin_font,
+            "28",
+            None,
+            top_border,
+            bottom_border,
+        )?;
+    }
+
+    if footer.insert_section_break_after && has_following_blocks {
+        writer
+            .write_event(Event::Start(BytesStart::new("w:p")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+        writer
+            .write_event(Event::Start(BytesStart::new("w:pPr")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+        write_sect_pr(writer, profile, true)?;
+        writer
+            .write_event(Event::End(BytesEnd::new("w:pPr")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+        writer
+            .write_event(Event::End(BytesEnd::new("w:p")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_simple_styled_para(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    text: &str,
+    align: &str,
+    cjk_font: &str,
+    latin_font: &str,
+    half_pt: &str,
+    color_hex: Option<&str>,
+    top_border: Option<(&str, &str, &str)>,
+    bottom_border: Option<(&str, &str, &str)>,
+) -> Result<(), ExportError> {
+    writer
+        .write_event(Event::Start(BytesStart::new("w:p")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::Start(BytesStart::new("w:pPr")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    let mut jc = BytesStart::new("w:jc");
+    jc.push_attribute(("w:val", align));
+    writer
+        .write_event(Event::Empty(jc))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    if top_border.is_some() || bottom_border.is_some() {
+        writer
+            .write_event(Event::Start(BytesStart::new("w:pBdr")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+        if let Some((val, sz, col)) = top_border {
+            let mut b = BytesStart::new("w:top");
+            b.push_attribute(("w:val", val));
+            b.push_attribute(("w:sz", sz));
+            b.push_attribute(("w:space", "4"));
+            b.push_attribute(("w:color", col));
+            writer
+                .write_event(Event::Empty(b))
+                .map_err(|e| ExportError::Xml(e.to_string()))?;
+        }
+        if let Some((val, sz, col)) = bottom_border {
+            let mut b = BytesStart::new("w:bottom");
+            b.push_attribute(("w:val", val));
+            b.push_attribute(("w:sz", sz));
+            b.push_attribute(("w:space", "4"));
+            b.push_attribute(("w:color", col));
+            writer
+                .write_event(Event::Empty(b))
+                .map_err(|e| ExportError::Xml(e.to_string()))?;
+        }
+        writer
+            .write_event(Event::End(BytesEnd::new("w:pBdr")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
+
+    writer
+        .write_event(Event::End(BytesEnd::new("w:pPr")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    writer
+        .write_event(Event::Start(BytesStart::new("w:r")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::Start(BytesStart::new("w:rPr")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    let mut fonts = BytesStart::new("w:rFonts");
+    fonts.push_attribute(("w:ascii", latin_font));
+    fonts.push_attribute(("w:hAnsi", latin_font));
+    fonts.push_attribute(("w:eastAsia", cjk_font));
+    fonts.push_attribute(("w:cs", latin_font));
+    writer
+        .write_event(Event::Empty(fonts))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    if let Some(hex) = color_hex {
+        let mut c = BytesStart::new("w:color");
+        c.push_attribute(("w:val", hex));
+        writer
+            .write_event(Event::Empty(c))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
+
+    let mut sz = BytesStart::new("w:sz");
+    sz.push_attribute(("w:val", half_pt));
+    writer
+        .write_event(Event::Empty(sz))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    let mut sz_cs = BytesStart::new("w:szCs");
+    sz_cs.push_attribute(("w:val", half_pt));
+    writer
+        .write_event(Event::Empty(sz_cs))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    writer
+        .write_event(Event::End(BytesEnd::new("w:rPr")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    let mut t = BytesStart::new("w:t");
+    t.push_attribute(("xml:space", "preserve"));
+    writer
+        .write_event(Event::Start(t))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::Text(BytesText::new(text)))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::End(BytesEnd::new("w:t")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    writer
+        .write_event(Event::End(BytesEnd::new("w:r")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::End(BytesEnd::new("w:p")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    Ok(())
 }
 
 struct ResolvedStyle {
@@ -269,9 +515,34 @@ fn write_text_paragraph(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     tb: &TextBlock,
     profile: &RegulationProfile,
+    emit_native_numbering: bool,
+    active_num_id: u32,
+    num_counters: &mut [u32; 4],
 ) -> Result<(), ExportError> {
     let style = resolve_block_style(tb.role, profile);
     let line_twips = (profile.page.line_spacing_pt * 20.0).round() as u32;
+
+    // Optional native w:numPr ONLY when next sequence matches original marker (strictly zero mutation!)
+    let (native_ilvl, render_text) = if emit_native_numbering {
+        if let (Some(lvl), Some(num)) = (style.outline_lvl, tb.numbering.as_ref()) {
+            let l = lvl as usize;
+            let expected_seq = num_counters[l] + 1;
+            if l < 4 && num.sequence_index == Some(expected_seq) {
+                if let Some(stripped) = tb.content.strip_prefix(&num.marker) {
+                    num_counters[l] = expected_seq;
+                    (Some(lvl), stripped)
+                } else {
+                    (None, tb.content.as_str())
+                }
+            } else {
+                (None, tb.content.as_str())
+            }
+        } else {
+            (None, tb.content.as_str())
+        }
+    } else {
+        (None, tb.content.as_str())
+    };
 
     writer
         .write_event(Event::Start(BytesStart::new("w:p")))
@@ -280,6 +551,27 @@ fn write_text_paragraph(
     writer
         .write_event(Event::Start(BytesStart::new("w:pPr")))
         .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    if let Some(lvl) = native_ilvl {
+        writer
+            .write_event(Event::Start(BytesStart::new("w:numPr")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+        let mut ilvl_el = BytesStart::new("w:ilvl");
+        let lvl_str = lvl.to_string();
+        ilvl_el.push_attribute(("w:val", lvl_str.as_str()));
+        writer
+            .write_event(Event::Empty(ilvl_el))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+        let mut num_id = BytesStart::new("w:numId");
+        let num_id_str = active_num_id.to_string();
+        num_id.push_attribute(("w:val", num_id_str.as_str()));
+        writer
+            .write_event(Event::Empty(num_id))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+        writer
+            .write_event(Event::End(BytesEnd::new("w:numPr")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
 
     let mut jc = BytesStart::new("w:jc");
     jc.push_attribute(("w:val", style.align.as_str()));
@@ -325,7 +617,8 @@ fn write_text_paragraph(
         .write_event(Event::End(BytesEnd::new("w:pPr")))
         .map_err(|e| ExportError::Xml(e.to_string()))?;
 
-    let slices = split_text_by_spans(&tb.content, &tb.spans, style.bold);
+    let spans_for_render = if native_ilvl.is_some() { &[][..] } else { &tb.spans[..] };
+    let slices = split_text_by_spans(render_text, spans_for_render, style.bold);
     let sz_str = style.half_pt.to_string();
     for slice in slices {
         writer
@@ -402,6 +695,7 @@ fn cm_to_twips(cm: f64) -> u32 {
 fn write_sect_pr(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     profile: &RegulationProfile,
+    is_next_page_break: bool,
 ) -> Result<(), ExportError> {
     writer
         .write_event(Event::Start(BytesStart::new("w:sectPr")))
@@ -420,6 +714,14 @@ fn write_sect_pr(
         f_even.push_attribute(("r:id", "rId3"));
         writer
             .write_event(Event::Empty(f_even))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
+
+    if is_next_page_break {
+        let mut typ = BytesStart::new("w:type");
+        typ.push_attribute(("w:val", "nextPage"));
+        writer
+            .write_event(Event::Empty(typ))
             .map_err(|e| ExportError::Xml(e.to_string()))?;
     }
 
@@ -447,6 +749,18 @@ fn write_sect_pr(
     writer
         .write_event(Event::Empty(pg_mar))
         .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    if profile.page.layout_grid_mode == "strictDocGrid" {
+        let pitch = (profile.page.line_spacing_pt * 20.0).round() as u32;
+        let pitch_str = pitch.to_string();
+        let mut grid = BytesStart::new("w:docGrid");
+        grid.push_attribute(("w:type", "linesAndChars"));
+        grid.push_attribute(("w:linePitch", pitch_str.as_str()));
+        grid.push_attribute(("w:charSpace", "0"));
+        writer
+            .write_event(Event::Empty(grid))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
 
     writer
         .write_event(Event::End(BytesEnd::new("w:sectPr")))

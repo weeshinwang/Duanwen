@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 use thiserror::Error;
 
 const BUILTIN_PROFILES_JSON: &str = include_str!("../../../schemas/profiles.builtin.json");
@@ -8,6 +9,10 @@ const BUILTIN_PROFILES_JSON: &str = include_str!("../../../schemas/profiles.buil
 pub enum ProfileError {
     #[error("内置规范预设解析失败：{0}")]
     ParseError(String),
+    #[error("自定义规范预设校验失败：{0}")]
+    ValidationError(String),
+    #[error("读取规范文件失败：{0}")]
+    Io(#[from] std::io::Error),
     #[error("未找到规范预设：{0}")]
     NotFound(String),
 }
@@ -96,4 +101,50 @@ pub fn get_builtin_profile(profile_id: &str) -> Result<RegulationProfile, Profil
         .into_iter()
         .find(|p| p.profile_id == profile_id)
         .ok_or_else(|| ProfileError::NotFound(profile_id.to_string()))
+}
+
+pub fn validate_profile(profile: &RegulationProfile) -> Result<(), ProfileError> {
+    if profile.profile_id.trim().is_empty() {
+        return Err(ProfileError::ValidationError("profileId 不能为空".into()));
+    }
+    if profile.display_name.trim().is_empty() {
+        return Err(ProfileError::ValidationError("displayName 不能为空".into()));
+    }
+    if !matches!(
+        profile.page.layout_grid_mode.as_str(),
+        "fixedLineSpacing" | "strictDocGrid"
+    ) {
+        return Err(ProfileError::ValidationError(format!(
+            "不支持的网格模式：{}",
+            profile.page.layout_grid_mode
+        )));
+    }
+    if profile.page.line_spacing_pt <= 0.0 {
+        return Err(ProfileError::ValidationError("lineSpacingPt 必须大于 0".into()));
+    }
+    if profile.required_fonts.is_empty() {
+        return Err(ProfileError::ValidationError("requiredFonts 不能为空".into()));
+    }
+    Ok(())
+}
+
+pub fn parse_custom_profile_str(
+    raw: &str,
+    hint_ext: Option<&str>,
+) -> Result<RegulationProfile, ProfileError> {
+    let trimmed = raw.trim();
+    let is_json = matches!(hint_ext, Some("json" | "JSON")) || trimmed.starts_with('{');
+    let profile: RegulationProfile = if is_json {
+        serde_json::from_str(trimmed).map_err(|e| ProfileError::ParseError(e.to_string()))?
+    } else {
+        toml::from_str(trimmed).map_err(|e| ProfileError::ParseError(e.to_string()))?
+    };
+    validate_profile(&profile)?;
+    Ok(profile)
+}
+
+pub fn load_custom_profile_file(path: &Path) -> Result<RegulationProfile, ProfileError> {
+    let raw = std::fs::read_to_string(path)?;
+    let ext = path.extension().and_then(|s| s.to_str());
+    parse_custom_profile_str(&raw, ext)
 }

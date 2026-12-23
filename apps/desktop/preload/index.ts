@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 const duanwenApi = {
   inspectEnv: (profileId?: string) => ipcRenderer.invoke('duanwen:inspect-env', profileId),
+  listProfiles: () => ipcRenderer.invoke('duanwen:list-profiles'),
+  importProfile: () => ipcRenderer.invoke('duanwen:import-profile'),
   ingestText: (text: string, allowStripLeadingLayoutIndent = true) =>
     ipcRenderer.invoke('duanwen:ingest-text', text, allowStripLeadingLayoutIndent),
   ingestFile: (filePath: string, allowStripLeadingLayoutIndent = true) =>

@@ -1,4 +1,5 @@
 use crate::ingest::compute_text_stream_fingerprint;
+use crate::ingest::docx_xml::{get_attr, NumberingResolver};
 use crate::ir::SourceFingerprint;
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -118,7 +119,13 @@ pub fn extract_docx_fingerprint(
         .read_to_string(&mut document_xml)
         .map_err(|e| IntegrityViolation::ParseError(e.to_string()))?;
 
-    let parsed = parse_document_xml_content(&document_xml)?;
+    let mut numbering_xml = String::new();
+    if let Ok(mut num_entry) = archive.by_name("word/numbering.xml") {
+        let _ = num_entry.read_to_string(&mut numbering_xml);
+    }
+    let mut num_resolver = NumberingResolver::from_xml(&numbering_xml);
+
+    let parsed = parse_document_xml_content(&document_xml, &mut num_resolver)?;
     let (visible_char_sha256, visible_char_count) =
         compute_text_stream_fingerprint(&parsed.paragraphs);
     let table_cell_text_sha256 =
@@ -170,13 +177,19 @@ struct ParsedDocxContent {
     passthrough_node_count: usize,
 }
 
-fn parse_document_xml_content(xml: &str) -> Result<ParsedDocxContent, IntegrityViolation> {
+fn parse_document_xml_content(
+    xml: &str,
+    num_resolver: &mut NumberingResolver,
+) -> Result<ParsedDocxContent, IntegrityViolation> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
 
     let mut paragraphs: Vec<String> = Vec::new();
     let mut current_para: Option<String> = None;
     let mut para_is_passthrough = false;
+    let mut in_num_pr = false;
+    let mut para_num_id: Option<String> = None;
+    let mut para_ilvl: Option<String> = None;
     let mut in_text_node = false;
     let mut table_depth: usize = 0;
     let mut table_count: usize = 0;
@@ -224,6 +237,11 @@ fn parse_document_xml_content(xml: &str) -> Result<ParsedDocxContent, IntegrityV
                     b"p" if table_depth == 0 && txbx_depth == 0 && sdt_depth == 0 => {
                         current_para = Some(String::new());
                         para_is_passthrough = false;
+                        para_num_id = None;
+                        para_ilvl = None;
+                    }
+                    b"numPr" if table_depth == 0 && txbx_depth == 0 && sdt_depth == 0 => {
+                        in_num_pr = true;
                     }
                     b"t" if formula_depth == 0 && txbx_depth == 0 && sdt_depth == 0 => {
                         in_text_node = true;
@@ -242,6 +260,10 @@ fn parse_document_xml_content(xml: &str) -> Result<ParsedDocxContent, IntegrityV
                 let local = local_name(name.as_ref());
                 if (local == b"chart" || local == b"relIds") && table_depth == 0 && sdt_depth == 0 {
                     para_is_passthrough = true;
+                } else if in_num_pr && local == b"numId" {
+                    para_num_id = get_attr(&e, b"w:val");
+                } else if in_num_pr && local == b"ilvl" {
+                    para_ilvl = get_attr(&e, b"w:val");
                 }
             }
             Ok(Event::Text(e)) if in_text_node => {
@@ -259,6 +281,7 @@ fn parse_document_xml_content(xml: &str) -> Result<ParsedDocxContent, IntegrityV
                 let local = local_name(name.as_ref());
                 match local {
                     b"t" => in_text_node = false,
+                    b"numPr" => in_num_pr = false,
                     b"oMathPara" | b"oMath" => formula_depth = formula_depth.saturating_sub(1),
                     b"txbxContent" => txbx_depth = txbx_depth.saturating_sub(1),
                     b"sdt" => sdt_depth = sdt_depth.saturating_sub(1),
@@ -267,7 +290,14 @@ fn parse_document_xml_content(xml: &str) -> Result<ParsedDocxContent, IntegrityV
                             passthrough_node_count += 1;
                             current_para = None;
                             para_is_passthrough = false;
-                        } else if let Some(p) = current_para.take() {
+                        } else if let Some(mut p) = current_para.take() {
+                            if let Some(nid) = para_num_id.take() {
+                                if nid != "0" && !p.is_empty() {
+                                    let il = para_ilvl.as_deref().unwrap_or("0");
+                                    let (marker, _) = num_resolver.next_marker(&nid, il);
+                                    p = format!("{marker}{p}");
+                                }
+                            }
                             if !p.is_empty() {
                                 paragraphs.push(p);
                             }

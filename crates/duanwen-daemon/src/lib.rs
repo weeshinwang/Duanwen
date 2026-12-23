@@ -6,14 +6,19 @@ use duanwen_core::ingest::{
 };
 use duanwen_core::integrity::IntegrityReport;
 use duanwen_core::ir::{OfficialDocumentIR, SourceType};
-use duanwen_core::ooxml::{export_docx_guarded_with_session, ExportError};
+use duanwen_core::ooxml::{export_docx_guarded_with_profile, ExportError};
 use duanwen_core::platform::PlatformWorker;
-use duanwen_core::profile::get_builtin_profile;
+use duanwen_core::profile::{
+    get_builtin_profile, load_builtin_profiles, load_custom_profile_file, parse_custom_profile_str,
+    RegulationProfile,
+};
 use duanwen_core::review::apply_review_fix;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -90,13 +95,34 @@ struct DocExportResult {
     integrity_report: IntegrityReport,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileImportParams {
+    file_path: Option<String>,
+    content: Option<String>,
+    format: Option<String>,
+}
+
 pub struct DaemonServer<W: PlatformWorker> {
     worker: W,
+    custom_profiles: Mutex<HashMap<String, RegulationProfile>>,
 }
 
 impl<W: PlatformWorker> DaemonServer<W> {
     pub fn new(worker: W) -> Self {
-        Self { worker }
+        Self {
+            worker,
+            custom_profiles: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn resolve_profile(&self, profile_id: &str) -> Result<RegulationProfile, String> {
+        if let Ok(guard) = self.custom_profiles.lock() {
+            if let Some(p) = guard.get(profile_id) {
+                return Ok(p.clone());
+            }
+        }
+        get_builtin_profile(profile_id).map_err(|e| e.to_string())
     }
 
     pub fn serve_ndjson<R: BufRead, O: Write>(&self, reader: R, mut writer: O) -> std::io::Result<()> {
@@ -143,6 +169,8 @@ impl<W: PlatformWorker> DaemonServer<W> {
 
         match req.method.as_str() {
             "env.inspect" => self.handle_env_inspect(req.id, req.params),
+            "profile.list" => self.handle_profile_list(req.id),
+            "profile.import" => self.handle_profile_import(req.id, req.params),
             "doc.ingest" => self.handle_doc_ingest(req.id, req.params),
             "doc.apply_review_fix" => self.handle_apply_review_fix(req.id, req.params),
             "doc.export" => self.handle_doc_export(req.id, req.params),
@@ -161,14 +189,54 @@ impl<W: PlatformWorker> DaemonServer<W> {
         };
 
         let profile_id = parsed.profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID);
-        let profile = match get_builtin_profile(profile_id) {
+        let profile = match self.resolve_profile(profile_id) {
             Ok(p) => p,
-            Err(e) => return JsonRpcResponse::err(id, -32001, e.to_string(), None),
+            Err(e) => return JsonRpcResponse::err(id, -32001, e, None),
         };
 
         match self.worker.inspect_env(&profile.required_fonts) {
             Ok(result) => JsonRpcResponse::ok(id, serde_json::to_value(result).unwrap()),
             Err(err) => JsonRpcResponse::err(id, -32002, err, None),
+        }
+    }
+
+    fn handle_profile_list(&self, id: Value) -> JsonRpcResponse {
+        let mut presets = match load_builtin_profiles() {
+            Ok(b) => b.presets,
+            Err(e) => return JsonRpcResponse::err(id, -32001, e.to_string(), None),
+        };
+        if let Ok(guard) = self.custom_profiles.lock() {
+            presets.extend(guard.values().cloned());
+        }
+        JsonRpcResponse::ok(id, json!({ "presets": presets }))
+    }
+
+    fn handle_profile_import(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: ProfileImportParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        let profile = if let Some(ref fp) = parsed.file_path {
+            load_custom_profile_file(&PathBuf::from(fp))
+        } else if let Some(ref content) = parsed.content {
+            parse_custom_profile_str(content, parsed.format.as_deref())
+        } else {
+            return JsonRpcResponse::err(
+                id,
+                -32602,
+                "必须提供 filePath 或 content".to_string(),
+                None,
+            );
+        };
+
+        match profile {
+            Ok(p) => {
+                if let Ok(mut guard) = self.custom_profiles.lock() {
+                    guard.insert(p.profile_id.clone(), p.clone());
+                }
+                JsonRpcResponse::ok(id, json!({ "profile": p }))
+            }
+            Err(e) => JsonRpcResponse::err(id, -32003, e.to_string(), None),
         }
     }
 
@@ -339,7 +407,11 @@ impl<W: PlatformWorker> DaemonServer<W> {
 
         let out_path = PathBuf::from(&parsed.output_path);
         let sdir = parsed.session_dir.map(PathBuf::from);
-        match export_docx_guarded_with_session(&parsed.ir, sdir.as_deref(), &out_path) {
+        let profile = match self.resolve_profile(&parsed.ir.profile_id) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32001, e, None),
+        };
+        match export_docx_guarded_with_profile(&parsed.ir, &profile, sdir.as_deref(), &out_path) {
             Ok(report) => JsonRpcResponse::ok(
                 id,
                 serde_json::to_value(DocExportResult {

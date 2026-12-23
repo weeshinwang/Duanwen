@@ -98,6 +98,20 @@ function registerIpcHandlers(): void {
     return res.filePaths[0];
   });
 
+  ipcMain.handle('duanwen:list-profiles', () => daemon.call('profile.list', {}));
+
+  ipcMain.handle('duanwen:import-profile', async () => {
+    const res = await dialog.showOpenDialog({
+      title: '导入自定义公文规范配置',
+      properties: ['openFile'],
+      filters: [{ name: '规范配置文件', extensions: ['json', 'toml'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return null;
+    }
+    return daemon.call('profile.import', { filePath: res.filePaths[0] });
+  });
+
   ipcMain.handle(
     'duanwen:apply-review-fix',
     (_event, ir: unknown, fixId: string, action: 'accept' | 'ignore') =>

@@ -1,7 +1,7 @@
 use crate::ooxml::elements::ExtraRel;
 use crate::profile::RegulationProfile;
 
-pub fn content_types_xml(extra_extensions: &[String]) -> String {
+pub fn content_types_xml(extra_extensions: &[String], include_numbering: bool) -> String {
     let mut defaults = String::from(
         r#"  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>"#,
@@ -23,6 +23,11 @@ pub fn content_types_xml(extra_extensions: &[String]) -> String {
             "\n  <Default Extension=\"{ext}\" ContentType=\"{mime}\"/>"
         ));
     }
+    let num_override = if include_numbering {
+        "\n  <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>"
+    } else {
+        ""
+    };
 
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -32,7 +37,7 @@ pub fn content_types_xml(extra_extensions: &[String]) -> String {
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
   <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
-  <Override PartName="/word/footer2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
+  <Override PartName="/word/footer2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>{num_override}
 </Types>"#
     )
 }
@@ -45,13 +50,18 @@ pub fn root_rels_xml() -> String {
         .to_string()
 }
 
-pub fn document_rels_xml(extra_rels: &[ExtraRel]) -> String {
+pub fn document_rels_xml(extra_rels: &[ExtraRel], include_numbering: bool) -> String {
     let mut rows = String::from(
         r#"  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
   <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/>
   <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>"#,
     );
+    if include_numbering {
+        rows.push_str(
+            "\n  <Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>",
+        );
+    }
     for rel in extra_rels {
         let mode_attr = rel
             .target_mode
@@ -69,6 +79,26 @@ pub fn document_rels_xml(extra_rels: &[ExtraRel]) -> String {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 {rows}
 </Relationships>"#
+    )
+}
+
+pub fn numbering_xml(section_count: u32) -> String {
+    let mut nums = String::new();
+    for i in 1..=section_count.max(1) {
+        nums.push_str(&format!(
+            "  <w:num w:numId=\"{i}\"><w:abstractNumId w:val=\"1\"/></w:num>\n"
+        ));
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="1">
+    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseCounting"/><w:lvlText w:val="%1、"/></w:lvl>
+    <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="chineseCounting"/><w:lvlText w:val="（%2）"/></w:lvl>
+    <w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%3."/></w:lvl>
+    <w:lvl w:ilvl="3"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="（%4）"/></w:lvl>
+  </w:abstractNum>
+{nums}</w:numbering>"#
     )
 }
 
