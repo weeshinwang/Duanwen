@@ -239,7 +239,8 @@ pub fn ingest_docx_file(
     let classifier = DeterministicClassifier {
         allow_strip_leading_layout_indent: false,
     };
-    let classified = classifier.classify(&hints);
+    let mut classified = classifier.classify(&hints);
+    let mut id_remap: HashMap<String, String> = HashMap::new();
     let mut classified_iter = classified.blocks.into_iter();
 
     let mut body_blocks = Vec::with_capacity(pending_items.len());
@@ -248,6 +249,7 @@ pub fn ingest_docx_file(
             PendingItem::Fixed(b) => body_blocks.push(b),
             PendingItem::Text(id, parsed) => {
                 if let Some(BodyBlock::Text(mut tb)) = classified_iter.next() {
+                    id_remap.insert(tb.id.clone(), id.clone());
                     tb.id = id;
                     tb.spans = parsed.spans;
                     if let Some(wn) = parsed.word_numbering {
@@ -264,6 +266,11 @@ pub fn ingest_docx_file(
                     body_blocks.push(BodyBlock::Text(tb));
                 }
             }
+        }
+    }
+    for fix in &mut classified.review_fixes {
+        if let Some(mapped) = id_remap.get(&fix.block_id) {
+            fix.block_id = mapped.clone();
         }
     }
 

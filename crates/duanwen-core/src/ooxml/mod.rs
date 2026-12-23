@@ -61,7 +61,8 @@ pub fn export_docx_guarded_with_session(
         return Err(err);
     }
 
-    match verify_exported_docx(&ir.source_fingerprint, &temp_path, &[]) {
+    let expected = crate::review::expected_fingerprint_for_export(ir);
+    match verify_exported_docx(&expected, &temp_path, &[]) {
         Ok(report) => {
             if output_path.exists() {
                 let _ = std::fs::remove_file(output_path);

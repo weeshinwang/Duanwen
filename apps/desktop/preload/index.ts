@@ -10,6 +10,8 @@ const duanwenApi = {
     ipcRenderer.invoke('duanwen:ingest-txt-file', filePath, allowStripLeadingLayoutIndent),
   pickSourceFile: () => ipcRenderer.invoke('duanwen:pick-source-file'),
   pickTxtFile: () => ipcRenderer.invoke('duanwen:pick-txt-file'),
+  applyReviewFix: (ir: unknown, fixId: string, action: 'accept' | 'ignore') =>
+    ipcRenderer.invoke('duanwen:apply-review-fix', ir, fixId, action),
   exportDocx: (ir: unknown, defaultFileName?: string, sessionDir?: string) =>
     ipcRenderer.invoke('duanwen:export-docx', ir, defaultFileName, sessionDir),
 };

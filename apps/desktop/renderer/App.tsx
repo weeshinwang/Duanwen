@@ -1,19 +1,38 @@
 import React, { useState } from 'react';
+import { OutlinePanel } from './components/OutlinePanel';
+import { ReviewPanel } from './components/ReviewPanel';
 import type { BlockRole, BodyBlock, InlineSpan, OfficialDocumentIR } from './types';
 
-const ROLE_LABELS: Record<string, string> = {
-  main_title: '主标题',
+const ROLE_LABELS: Record<BlockRole, string> = {
+  body: '正文',
   h1: '一级标题',
   h2: '二级标题',
   h3: '三级标题',
   h4: '四级标题',
-  body: '正文',
+  numbered_point: '条款要点',
+  dash_point: '条目要点',
+  attachment_list: '附件说明',
+  figure_caption: '图题',
+  table_caption: '表题',
+  doc_type: '文种',
+  main_title: '主标题',
+  subtitle: '副标题',
+  author_org: '署名单位',
+  doc_date_header: '文首日期',
+  addressee: '主送机关',
+  signature_org: '落款单位',
+  signature_date: '成文日期',
+  postscript: '附注',
 };
 
 function paperClassForRole(role: BlockRole): string {
   switch (role) {
     case 'main_title':
       return 'paper-main-title';
+    case 'subtitle':
+    case 'author_org':
+    case 'doc_date_header':
+      return 'paper-h2 text-center !indent-0 !font-normal';
     case 'h1':
       return 'paper-h1';
     case 'h2':
@@ -22,6 +41,12 @@ function paperClassForRole(role: BlockRole): string {
       return 'paper-h3';
     case 'h4':
       return 'paper-h4';
+    case 'addressee':
+    case 'doc_type':
+      return 'paper-body !indent-0';
+    case 'signature_org':
+    case 'signature_date':
+      return 'paper-body text-right !indent-0';
     default:
       return 'paper-body';
   }
@@ -66,7 +91,10 @@ function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNo
   return nodes;
 }
 
-function renderBodyBlock(block: BodyBlock): React.ReactNode {
+function renderBodyBlock(block: BodyBlock, activeBlockId: string | null): React.ReactNode {
+  const isActive = block.id === activeBlockId;
+  const activeRing = isActive ? 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30' : '';
+
   switch (block.kind) {
     case 'text': {
       const hasTrackChange = (block.diagnostics ?? []).some(
@@ -75,8 +103,9 @@ function renderBodyBlock(block: BodyBlock): React.ReactNode {
       return (
         <div
           key={block.id}
+          data-block-id={block.id}
           data-testid={`block-${block.role}`}
-          className="group relative flex items-baseline gap-3"
+          className={`group relative flex items-baseline gap-3 px-1 py-0.5 ${activeRing}`}
         >
           <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">
             {ROLE_LABELS[block.role] ?? '正文'}
@@ -99,7 +128,12 @@ function renderBodyBlock(block: BodyBlock): React.ReactNode {
     }
     case 'embedded_table':
       return (
-        <div key={block.id} data-testid="card-embedded-table" className="my-2 flex items-start gap-3">
+        <div
+          key={block.id}
+          data-block-id={block.id}
+          data-testid="card-embedded-table"
+          className={`my-2 flex items-start gap-3 px-1 ${activeRing}`}
+        >
           <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">表格</span>
           <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
             <div className="font-semibold">
@@ -113,7 +147,12 @@ function renderBodyBlock(block: BodyBlock): React.ReactNode {
       );
     case 'embedded_image':
       return (
-        <div key={block.id} data-testid="card-embedded-image" className="my-2 flex items-start gap-3">
+        <div
+          key={block.id}
+          data-block-id={block.id}
+          data-testid="card-embedded-image"
+          className={`my-2 flex items-start gap-3 px-1 ${activeRing}`}
+        >
           <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">插图</span>
           <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
             <div className="font-semibold">
@@ -126,8 +165,9 @@ function renderBodyBlock(block: BodyBlock): React.ReactNode {
       return (
         <div
           key={block.id}
+          data-block-id={block.id}
           data-testid="card-embedded-formula"
-          className="my-2 flex items-start gap-3"
+          className={`my-2 flex items-start gap-3 px-1 ${activeRing}`}
         >
           <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">公式</span>
           <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
@@ -142,8 +182,9 @@ function renderBodyBlock(block: BodyBlock): React.ReactNode {
       return (
         <div
           key={block.id}
+          data-block-id={block.id}
           data-testid="card-raw-passthrough"
-          className="my-2 flex items-start gap-3"
+          className={`my-2 flex items-start gap-3 px-1 ${activeRing}`}
         >
           <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">
             复杂元素
@@ -163,18 +204,38 @@ function renderBodyBlock(block: BodyBlock): React.ReactNode {
   }
 }
 
+type LeftTab = 'import' | 'outline' | 'review';
 type StatusTone = 'idle' | 'ok' | 'error';
 
 export function App() {
+  const [leftTab, setLeftTab] = useState<LeftTab>('import');
   const [draftText, setDraftText] = useState('');
   const [stripLeadingIndent, setStripLeadingIndent] = useState(true);
   const [ir, setIr] = useState<OfficialDocumentIR | null>(null);
   const [sessionDir, setSessionDir] = useState<string | undefined>(undefined);
+  const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
 
   const api = window.duanwenApi;
+  const blocks = ir?.bodyBlocks ?? [];
+  const reviewFixes = ir?.reviewFixes ?? [];
+
+  const pendingReviewCount =
+    reviewFixes.filter((f) => f.status === 'pending').length +
+    blocks.reduce(
+      (sum, b) => sum + (b.kind === 'text' ? (b.diagnostics?.length ?? 0) : 0),
+      0,
+    );
+
+  function handleJumpToBlock(blockId: string) {
+    setActiveBlockId(blockId);
+    const el = document.querySelector(`[data-block-id="${blockId}"]`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
 
   async function handleIngestText() {
     if (!api) {
@@ -233,6 +294,24 @@ export function App() {
     }
   }
 
+  async function handleReviewFix(fixId: string, action: 'accept' | 'ignore') {
+    if (!api?.applyReviewFix || !ir) {
+      return;
+    }
+    setBusyLabel(action === 'accept' ? '正在应用修改建议…' : '正在更新体检列表…');
+    try {
+      const res = await api.applyReviewFix(ir, fixId, action);
+      setIr(res.ir);
+      setStatusTone('ok');
+      setStatusMessage(action === 'accept' ? '已采纳该条修改建议' : '已忽略该条修改建议');
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '处理建议失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
   async function handleExportDocx() {
     if (!api || !ir) {
       return;
@@ -257,8 +336,6 @@ export function App() {
       setBusyLabel(null);
     }
   }
-
-  const blocks = ir?.bodyBlocks ?? [];
 
   return (
     <div className="flex h-screen flex-col bg-[#FAF9F6] text-[#1E293B]">
@@ -294,31 +371,106 @@ export function App() {
       </header>
 
       <div className="relative flex min-h-0 flex-1">
-        <aside className="flex w-80 shrink-0 flex-col border-r border-[#CBD5E1] bg-white p-4">
-          <h2 className="mb-2 text-sm font-semibold text-[#1E293B]">粘贴待排版文稿</h2>
-          <textarea
-            aria-label="待排版文稿"
-            value={draftText}
-            onChange={(e) => setDraftText(e.target.value)}
-            placeholder="在此粘贴公文正文，或点击右上角导入 Word / Markdown / 文本文件…"
-            className="min-h-0 flex-1 resize-none rounded border border-[#CBD5E1] bg-[#FAF9F6] p-3 text-sm leading-6 text-[#1E293B] focus:border-[#1E293B] focus:outline-none"
-          />
-          <label className="mt-3 flex items-center gap-2 text-xs text-[#334155]">
-            <input
-              type="checkbox"
-              checked={stripLeadingIndent}
-              onChange={(e) => setStripLeadingIndent(e.target.checked)}
-            />
-            <span>仅移除段首多余空白缩进</span>
-          </label>
-          <button
-            type="button"
-            onClick={handleIngestText}
-            disabled={Boolean(busyLabel)}
-            className="mt-3 w-full rounded bg-[#1E293B] py-2 text-sm font-medium text-white hover:bg-[#334155] disabled:opacity-50"
-          >
-            {busyLabel === '正在解析文档…' ? '正在解析…' : '开始智能排版'}
-          </button>
+        <aside className="flex w-80 shrink-0 flex-col border-r border-[#CBD5E1] bg-white">
+          <div role="tablist" aria-label="左侧控制栏" className="grid grid-cols-3 border-b border-[#CBD5E1]">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leftTab === 'import'}
+              onClick={() => setLeftTab('import')}
+              className={`py-2.5 text-xs font-medium ${
+                leftTab === 'import'
+                  ? 'border-b-2 border-[#B91C1C] text-[#B91C1C]'
+                  : 'text-[#334155] hover:bg-[#FAF9F6]'
+              }`}
+            >
+              导入
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leftTab === 'outline'}
+              onClick={() => setLeftTab('outline')}
+              className={`py-2.5 text-xs font-medium ${
+                leftTab === 'outline'
+                  ? 'border-b-2 border-[#B91C1C] text-[#B91C1C]'
+                  : 'text-[#334155] hover:bg-[#FAF9F6]'
+              }`}
+            >
+              大纲
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leftTab === 'review'}
+              onClick={() => setLeftTab('review')}
+              className={`flex items-center justify-center gap-1 py-2.5 text-xs font-medium ${
+                leftTab === 'review'
+                  ? 'border-b-2 border-[#B91C1C] text-[#B91C1C]'
+                  : 'text-[#334155] hover:bg-[#FAF9F6]'
+              }`}
+            >
+              <span>体检</span>
+              <span
+                className={`inline-flex min-w-[18px] justify-center rounded-full px-1 text-[10px] ${
+                  pendingReviewCount > 0
+                    ? 'bg-[#B91C1C] text-white'
+                    : 'invisible'
+                }`}
+              >
+                {pendingReviewCount}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex min-h-0 flex-1 flex-col p-4">
+            {leftTab === 'import' && (
+              <>
+                <h2 className="mb-2 text-sm font-semibold text-[#1E293B]">粘贴待排版文稿</h2>
+                <textarea
+                  aria-label="待排版文稿"
+                  value={draftText}
+                  onChange={(e) => setDraftText(e.target.value)}
+                  placeholder="在此粘贴公文正文，或点击右上角导入 Word / Markdown / 文本文件…"
+                  className="min-h-0 flex-1 resize-none rounded border border-[#CBD5E1] bg-[#FAF9F6] p-3 text-sm leading-6 text-[#1E293B] focus:border-[#1E293B] focus:outline-none"
+                />
+                <label className="mt-3 flex items-center gap-2 text-xs text-[#334155]">
+                  <input
+                    type="checkbox"
+                    checked={stripLeadingIndent}
+                    onChange={(e) => setStripLeadingIndent(e.target.checked)}
+                  />
+                  <span>仅移除段首多余空白缩进</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleIngestText}
+                  disabled={Boolean(busyLabel)}
+                  className="mt-3 w-full rounded bg-[#1E293B] py-2 text-sm font-medium text-white hover:bg-[#334155] disabled:opacity-50"
+                >
+                  {busyLabel === '正在解析文档…' ? '正在解析…' : '开始智能排版'}
+                </button>
+              </>
+            )}
+
+            {leftTab === 'outline' && (
+              <OutlinePanel
+                blocks={blocks}
+                activeBlockId={activeBlockId}
+                onJumpToBlock={handleJumpToBlock}
+              />
+            )}
+
+            {leftTab === 'review' && (
+              <ReviewPanel
+                blocks={blocks}
+                reviewFixes={reviewFixes}
+                disabled={Boolean(busyLabel)}
+                onJumpToBlock={handleJumpToBlock}
+                onHandleFix={handleReviewFix}
+              />
+            )}
+          </div>
         </aside>
 
         <main className="flex-1 overflow-y-auto p-8">
@@ -331,7 +483,9 @@ export function App() {
                 请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面
               </div>
             ) : (
-              <div className="space-y-1">{blocks.map((block) => renderBodyBlock(block))}</div>
+              <div className="space-y-1">
+                {blocks.map((block) => renderBodyBlock(block, activeBlockId))}
+              </div>
             )}
           </div>
         </main>

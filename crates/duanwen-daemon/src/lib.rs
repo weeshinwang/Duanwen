@@ -9,6 +9,7 @@ use duanwen_core::ir::{OfficialDocumentIR, SourceType};
 use duanwen_core::ooxml::{export_docx_guarded_with_session, ExportError};
 use duanwen_core::platform::PlatformWorker;
 use duanwen_core::profile::get_builtin_profile;
+use duanwen_core::review::apply_review_fix;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -74,6 +75,14 @@ struct DocExportParams {
     session_dir: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplyReviewFixParams {
+    ir: OfficialDocumentIR,
+    fix_id: String,
+    action: String,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DocExportResult {
@@ -135,6 +144,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
         match req.method.as_str() {
             "env.inspect" => self.handle_env_inspect(req.id, req.params),
             "doc.ingest" => self.handle_doc_ingest(req.id, req.params),
+            "doc.apply_review_fix" => self.handle_apply_review_fix(req.id, req.params),
             "doc.export" => self.handle_doc_export(req.id, req.params),
             other => JsonRpcResponse::err(req.id, -32601, format!("不支持的方法：{other}"), None),
         }
@@ -293,6 +303,31 @@ impl<W: PlatformWorker> DaemonServer<W> {
                 format!("当前版本暂不支持该导入类型：{other}"),
                 None,
             ),
+        }
+    }
+
+    fn handle_apply_review_fix(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let mut parsed: ApplyReviewFixParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+
+        let accept = match parsed.action.as_str() {
+            "accept" => true,
+            "ignore" => false,
+            other => {
+                return JsonRpcResponse::err(
+                    id,
+                    -32602,
+                    format!("无效操作类型：{other}，仅支持 accept 或 ignore"),
+                    None,
+                );
+            }
+        };
+
+        match apply_review_fix(&mut parsed.ir, &parsed.fix_id, accept) {
+            Ok(()) => JsonRpcResponse::ok(id, json!({ "ir": parsed.ir })),
+            Err(e) => JsonRpcResponse::err(id, -32015, e.to_string(), None),
         }
     }
 

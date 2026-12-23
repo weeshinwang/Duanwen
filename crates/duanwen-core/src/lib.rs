@@ -1,7 +1,9 @@
 pub mod classifier;
+pub(crate) mod classifier_fixes;
 pub mod ingest;
 pub mod integrity;
 pub mod ir;
 pub mod ooxml;
 pub mod platform;
 pub mod profile;
+pub mod review;

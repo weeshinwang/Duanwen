@@ -99,6 +99,12 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle(
+    'duanwen:apply-review-fix',
+    (_event, ir: unknown, fixId: string, action: 'accept' | 'ignore') =>
+      daemon.call('doc.apply_review_fix', { ir, fixId, action }),
+  );
+
+  ipcMain.handle(
     'duanwen:export-docx',
     async (_event, ir: unknown, defaultFileName?: string, sessionDir?: string) => {
       const res = await dialog.showSaveDialog({

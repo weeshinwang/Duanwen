@@ -94,6 +94,22 @@ export interface SourceFingerprint {
   passthroughNodeCount?: number;
 }
 
+export interface ReviewFix {
+  fixId: string;
+  blockId: string;
+  ruleType:
+    | 'halfwidth_to_fullwidth_parens'
+    | 'doc_year_brackets'
+    | 'strip_heading_trailing_punct'
+    | 'merge_hard_wrap_line'
+    | 'split_heading_and_body'
+    | 'renumber_sequence'
+    | string;
+  beforeText: string;
+  afterText: string;
+  status: 'pending' | 'accepted' | 'ignored';
+}
+
 export interface OfficialDocumentIR {
   schemaVersion: string;
   docId: string;
@@ -101,6 +117,7 @@ export interface OfficialDocumentIR {
   sourceFingerprint: SourceFingerprint;
   userExplicitEditsCount: number;
   bodyBlocks: BodyBlock[];
+  reviewFixes?: ReviewFix[];
 }
 
 export interface IngestResult {
@@ -127,6 +144,11 @@ export interface DuanwenApi {
   ingestTxtFile(filePath: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
   pickSourceFile?(): Promise<string | null>;
   pickTxtFile(): Promise<string | null>;
+  applyReviewFix?(
+    ir: OfficialDocumentIR,
+    fixId: string,
+    action: 'accept' | 'ignore',
+  ): Promise<{ ir: OfficialDocumentIR }>;
   exportDocx(
     ir: OfficialDocumentIR,
     defaultFileName?: string,

@@ -198,4 +198,83 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     expect(screen.getByTestId('card-raw-passthrough')).toHaveTextContent('复杂排版元素（原样保留');
     expect(screen.getByTestId('track-changes-warning')).toHaveTextContent('含未接受修订记录');
   });
+
+  it('左控「大纲」与「体检」栏独立呈现，支持点击跳转与显式采纳字面建议', async () => {
+    const baseIr: OfficialDocumentIR = {
+      ...createFixtureIr(),
+      bodyBlocks: [
+        {
+          id: 'blk_0001',
+          kind: 'text',
+          role: 'main_title',
+          content: '关于开展质量检查的通知。',
+          confidence: 0.94,
+          userConfirmed: false,
+          diagnostics: [
+            {
+              code: 'TRAILING_PUNCTUATION_ON_HEADING',
+              severity: 'warning',
+              message: '标题末尾不应保留句号或逗号等标点',
+            },
+          ],
+        },
+        {
+          id: 'blk_0002',
+          kind: 'text',
+          role: 'h1',
+          content: '一、总体要求',
+          confidence: 0.96,
+          userConfirmed: false,
+        },
+      ],
+      reviewFixes: [
+        {
+          fixId: 'fix_0001',
+          blockId: 'blk_0001',
+          ruleType: 'strip_heading_trailing_punct',
+          beforeText: '关于开展质量检查的通知。',
+          afterText: '关于开展质量检查的通知',
+          status: 'pending',
+        },
+      ],
+    };
+
+    const acceptedIr: OfficialDocumentIR = {
+      ...baseIr,
+      userExplicitEditsCount: 1,
+      bodyBlocks: [
+        { ...baseIr.bodyBlocks[0], content: '关于开展质量检查的通知', diagnostics: [] } as any,
+        baseIr.bodyBlocks[1],
+      ],
+      reviewFixes: [{ ...baseIr.reviewFixes![0], status: 'accepted' }],
+    };
+
+    mockApi.ingestFile = vi.fn().mockResolvedValue({ ir: baseIr });
+    mockApi.applyReviewFix = vi.fn().mockResolvedValue({ ir: acceptedIr });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('block-main_title')).toHaveTextContent('关于开展质量检查的通知。');
+    });
+
+    // 切换到「大纲」栏验证纯净层级导航
+    await user.click(screen.getByRole('tab', { name: '大纲' }));
+    expect(screen.getByTestId('outline-item-blk_0001')).toBeInTheDocument();
+    expect(screen.getByTestId('outline-item-blk_0002')).toBeInTheDocument();
+    await user.click(screen.getByTestId('outline-item-blk_0002'));
+
+    // 切换到「体检」栏验证告警与 Opt-in 采纳
+    await user.click(screen.getByRole('tab', { name: /体检/ }));
+    expect(screen.getByTestId('diag-item-TRAILING_PUNCTUATION_ON_HEADING')).toBeInTheDocument();
+    expect(screen.getByTestId('review-fix-fix_0001')).toHaveTextContent('移除标题末尾标点');
+
+    await user.click(screen.getByRole('button', { name: '采纳' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('block-main_title')).toHaveTextContent('关于开展质量检查的通知');
+    });
+    expect(mockApi.applyReviewFix).toHaveBeenCalledWith(baseIr, 'fix_0001', 'accept');
+  });
 });
