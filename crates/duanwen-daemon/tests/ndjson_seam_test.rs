@@ -13,7 +13,11 @@ struct StubPlatformWorker {
 }
 
 impl PlatformWorker for StubPlatformWorker {
-    fn inspect_env(&self, required_fonts: &[String]) -> Result<EnvInspectResult, String> {
+    fn inspect_env(
+        &self,
+        required_fonts: &[String],
+        preferred_engine: &str,
+    ) -> Result<EnvInspectResult, String> {
         let fonts: Vec<FontCheckItem> = required_fonts
             .iter()
             .map(|req| FontCheckItem {
@@ -29,7 +33,7 @@ impl PlatformWorker for StubPlatformWorker {
             com: ComEngineStatus {
                 wps_available: self.wps_available,
                 office_available: false,
-                preferred_engine: "wps_first".to_string(),
+                preferred_engine: preferred_engine.to_string(),
             },
         })
     }

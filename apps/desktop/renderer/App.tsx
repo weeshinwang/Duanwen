@@ -18,6 +18,7 @@ import { paperClassForRole } from './roles';
 import type {
   BlockRole,
   BodyBlock,
+  EnvInspectResult,
   FooterStampBlock,
   HeaderBlock,
   InlineSpan,
@@ -92,6 +93,10 @@ export function App() {
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
   const [incognito, setIncognito] = useState(false);
   const [hasAutosaveDraft, setHasAutosaveDraft] = useState(false);
+  const [envInfo, setEnvInfo] = useState<EnvInspectResult | null>(null);
+  const [comEnginePriority, setComEnginePriority] = useState<'wps_first' | 'office_first'>(
+    'wps_first',
+  );
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
@@ -123,6 +128,44 @@ export function App() {
       })
       .catch(() => {});
   }, [api]);
+
+  const handleInspectEnv = useCallback(
+    async (profileIdOverride?: string, priorityOverride?: 'wps_first' | 'office_first') => {
+      if (!api?.inspectEnv) return;
+      try {
+        const res = await api.inspectEnv(
+          profileIdOverride ?? ir?.profileId ?? 'by-xz-41-a-2020',
+          priorityOverride ?? comEnginePriority,
+        );
+        setEnvInfo(res);
+      } catch {
+        // Ignore silent preflight failure
+      }
+    },
+    [api, ir?.profileId, comEnginePriority],
+  );
+
+  useEffect(() => {
+    void handleInspectEnv();
+  }, [handleInspectEnv]);
+
+  const handleInstallUserFonts = useCallback(async () => {
+    if (!api?.installUserFonts) return;
+    setBusyLabel('正在免管理员安装字体并复检…');
+    try {
+      const res = await api.installUserFonts(ir?.profileId ?? 'by-xz-41-a-2020');
+      if (res) {
+        setEnvInfo(res.inspectAfter);
+        setStatusTone('ok');
+        setStatusMessage(`已安装 ${res.installedFiles.length} 个字体文件并完成复检`);
+      }
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '安装字体失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }, [api, ir?.profileId]);
 
   useEffect(() => {
     if (!api?.checkAutosave) return;
@@ -876,9 +919,27 @@ export function App() {
               <LayoutPanel
                 ir={ir}
                 profiles={profiles}
+                envInfo={envInfo}
+                comEnginePriority={comEnginePriority}
                 activeBlockId={activeBlockId}
                 onChangeProfile={handleChangeProfile}
                 onImportProfile={handleImportProfile}
+                onChangeComEngine={(next) => {
+                  setComEnginePriority(next);
+                  if (ir) {
+                    commitIrChange({
+                      ...ir,
+                      exportOptions: {
+                        packageMode: ir.exportOptions?.packageMode ?? 'merged_single_doc',
+                        emitNativeNumbering: ir.exportOptions?.emitNativeNumbering ?? false,
+                        generatePdf: ir.exportOptions?.generatePdf ?? false,
+                        comEnginePriority: next,
+                      },
+                    });
+                  }
+                }}
+                onInspectEnv={() => void handleInspectEnv()}
+                onInstallUserFonts={() => void handleInstallUserFonts()}
                 onToggleNativeNumbering={handleToggleNativeNumbering}
                 onUpdateHeader={handleUpdateHeader}
                 onToggleFooterStamp={handleToggleFooterStamp}

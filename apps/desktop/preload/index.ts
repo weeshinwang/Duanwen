@@ -1,7 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 const duanwenApi = {
-  inspectEnv: (profileId?: string) => ipcRenderer.invoke('duanwen:inspect-env', profileId),
+  inspectEnv: (profileId?: string, comEnginePriority?: string) =>
+    ipcRenderer.invoke('duanwen:inspect-env', profileId, comEnginePriority),
+  installUserFonts: (profileId?: string) =>
+    ipcRenderer.invoke('duanwen:install-user-fonts', profileId),
   listProfiles: () => ipcRenderer.invoke('duanwen:list-profiles'),
   importProfile: () => ipcRenderer.invoke('duanwen:import-profile'),
   ingestText: (text: string, allowStripLeadingLayoutIndent = true) =>

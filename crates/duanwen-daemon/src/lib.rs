@@ -1,3 +1,5 @@
+pub mod worker;
+
 use duanwen_core::ingest::docx::ingest_docx_file;
 use duanwen_core::ingest::markdown::{ingest_markdown_file, ingest_markdown_str};
 use duanwen_core::ingest::{
@@ -52,6 +54,14 @@ pub struct JsonRpcError {
 #[serde(rename_all = "camelCase")]
 struct EnvInspectParams {
     profile_id: Option<String>,
+    com_engine_priority: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FontInstallParams {
+    source_dir: String,
+    profile_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,6 +73,7 @@ struct DocIngestParams {
     original_file_name: Option<String>,
     profile_id: Option<String>,
     session_dir: Option<String>,
+    com_engine_priority: Option<String>,
     #[serde(default = "default_true")]
     allow_strip_leading_layout_indent: bool,
     #[serde(default)]
@@ -185,6 +196,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
 
         match req.method.as_str() {
             "env.inspect" => self.handle_env_inspect(req.id, req.params),
+            "font.install_user" => self.handle_font_install_user(req.id, req.params),
             "profile.list" => self.handle_profile_list(req.id),
             "profile.import" => self.handle_profile_import(req.id, req.params),
             "doc.ingest" => self.handle_doc_ingest(req.id, req.params),
@@ -198,7 +210,10 @@ impl<W: PlatformWorker> DaemonServer<W> {
 
     fn handle_env_inspect(&self, id: Value, params: Value) -> JsonRpcResponse {
         let parsed: EnvInspectParams = if params.is_null() {
-            EnvInspectParams { profile_id: None }
+            EnvInspectParams {
+                profile_id: None,
+                com_engine_priority: None,
+            }
         } else {
             match serde_json::from_value(params) {
                 Ok(p) => p,
@@ -211,10 +226,34 @@ impl<W: PlatformWorker> DaemonServer<W> {
             Ok(p) => p,
             Err(e) => return JsonRpcResponse::err(id, -32001, e, None),
         };
+        let preferred = parsed
+            .com_engine_priority
+            .as_deref()
+            .unwrap_or("wps_first");
 
-        match self.worker.inspect_env(&profile.required_fonts) {
+        match self.worker.inspect_env(&profile.required_fonts, preferred) {
             Ok(result) => JsonRpcResponse::ok(id, serde_json::to_value(result).unwrap()),
             Err(err) => JsonRpcResponse::err(id, -32002, err, None),
+        }
+    }
+
+    fn handle_font_install_user(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: FontInstallParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        let profile_id = parsed.profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID);
+        let profile = match self.resolve_profile(profile_id) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32001, e, None),
+        };
+
+        match self
+            .worker
+            .install_user_fonts(&PathBuf::from(&parsed.source_dir), &profile.required_fonts)
+        {
+            Ok(res) => JsonRpcResponse::ok(id, serde_json::to_value(res).unwrap()),
+            Err(err) => JsonRpcResponse::err(id, -32004, err, None),
         }
     }
 
@@ -266,6 +305,59 @@ impl<W: PlatformWorker> DaemonServer<W> {
 
         let session_override = parsed.session_dir.map(PathBuf::from);
         match parsed.source_type.as_str() {
+            "doc" => {
+                let Some(ref fp) = parsed.file_path else {
+                    return JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        "doc 模式必须提供 filePath".to_string(),
+                        None,
+                    );
+                };
+                let preferred = parsed
+                    .com_engine_priority
+                    .as_deref()
+                    .unwrap_or("wps_first");
+                let temp_docx = std::env::temp_dir()
+                    .join(format!("duanwen_doc_conv_{}.docx", uuid::Uuid::new_v4()));
+                if let Err(err) = self.worker.convert_doc_to_docx(
+                    &PathBuf::from(fp),
+                    &temp_docx,
+                    preferred,
+                ) {
+                    let _ = std::fs::remove_file(&temp_docx);
+                    return JsonRpcResponse::err(
+                        id,
+                        -32012,
+                        err,
+                        Some(json!({ "kind": "DOC_CONVERSION_UNAVAILABLE" })),
+                    );
+                }
+                let ingest_res = ingest_docx_file(
+                    &temp_docx,
+                    session_override,
+                    parsed.profile_id.as_deref(),
+                    parsed.allow_strip_leading_layout_indent,
+                    parsed.incognito,
+                );
+                let _ = std::fs::remove_file(&temp_docx);
+                match ingest_res {
+                    Ok(mut res) => {
+                        res.ir.metadata.source_type = SourceType::DocConverted;
+                        res.ir.metadata.original_file_name = PathBuf::from(fp)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned());
+                        JsonRpcResponse::ok(
+                            id,
+                            json!({
+                                "ir": res.ir,
+                                "sessionDir": res.session_dir.to_string_lossy(),
+                            }),
+                        )
+                    }
+                    Err(e) => JsonRpcResponse::err(id, -32010, e.to_string(), None),
+                }
+            }
             "docx" => {
                 let Some(ref fp) = parsed.file_path else {
                     return JsonRpcResponse::err(

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type {
+  EnvInspectResult,
   FooterStampBlock,
   HeaderBlock,
   HeaderTemplate,
@@ -29,9 +30,14 @@ function persistTemplates(list: HeaderTemplate[]): void {
 interface LayoutPanelProps {
   ir: OfficialDocumentIR | null;
   profiles: ProfileSummary[];
+  envInfo: EnvInspectResult | null;
+  comEnginePriority: 'wps_first' | 'office_first';
   activeBlockId: string | null;
   onChangeProfile: (profileId: string) => void;
   onImportProfile: () => void;
+  onChangeComEngine: (priority: 'wps_first' | 'office_first') => void;
+  onInspectEnv: () => void;
+  onInstallUserFonts: () => void;
   onToggleNativeNumbering: (enabled: boolean) => void;
   onUpdateHeader: (header: HeaderBlock) => void;
   onToggleFooterStamp: (enabled: boolean) => void;
@@ -42,9 +48,14 @@ interface LayoutPanelProps {
 export function LayoutPanel({
   ir,
   profiles,
+  envInfo,
+  comEnginePriority,
   activeBlockId,
   onChangeProfile,
   onImportProfile,
+  onChangeComEngine,
+  onInspectEnv,
+  onInstallUserFonts,
   onToggleNativeNumbering,
   onUpdateHeader,
   onToggleFooterStamp,
@@ -116,6 +127,64 @@ export function LayoutPanel({
           />
           <span>导出使用 Word 自动编号</span>
         </label>
+        <div className="space-y-1.5 rounded border border-[#CBD5E1] bg-[#FAF9F6] p-2">
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-[#1E293B]">本机字库与办公组件</span>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={onInspectEnv}
+                className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[11px] hover:border-[#1E293B]"
+              >
+                复检
+              </button>
+              <button
+                type="button"
+                onClick={onInstallUserFonts}
+                className="rounded bg-[#1E293B] px-1.5 py-0.5 text-[11px] text-white hover:bg-[#334155]"
+              >
+                安装字体目录
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="text-[#334155]">分页/转图引擎</span>
+            <select
+              aria-label="办公套件优先级"
+              value={comEnginePriority}
+              onChange={(e) =>
+                onChangeComEngine(e.target.value as 'wps_first' | 'office_first')
+              }
+              className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[11px]"
+            >
+              <option value="wps_first">WPS 优先</option>
+              <option value="office_first">MS Office 优先</option>
+            </select>
+          </div>
+          {envInfo && (
+            <div data-testid="env-font-summary" className="space-y-0.5 pt-1 text-[11px]">
+              <div
+                className={
+                  envInfo.allRequiredFontsInstalled ? 'text-[#1E293B]' : 'font-medium text-[#B91C1C]'
+                }
+              >
+                {envInfo.allRequiredFontsInstalled
+                  ? '所需国标字体已齐全'
+                  : `缺少国标字体：${envInfo.fonts
+                      .filter((f) => !f.installed)
+                      .map((f) => f.familyName)
+                      .join('、')}`}
+              </div>
+              {envInfo.fonts
+                .filter((f) => f.substitutedWarning)
+                .map((f) => (
+                  <div key={f.familyName} className="text-[#B91C1C]">
+                    {f.substitutedWarning}
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
       </section>
 
       <section className="space-y-2 border-b border-[#CBD5E1] pb-3">

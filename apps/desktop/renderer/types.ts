@@ -183,7 +183,32 @@ export interface ExportResult {
   integrityReport: IntegrityReport;
 }
 
+export interface FontCheckItem {
+  familyName: string;
+  installed: boolean;
+  substitutedWarning?: string | null;
+}
+
+export interface ComEngineStatus {
+  wpsAvailable: boolean;
+  officeAvailable: boolean;
+  preferredEngine: string;
+}
+
+export interface EnvInspectResult {
+  fonts: FontCheckItem[];
+  allRequiredFontsInstalled: boolean;
+  com: ComEngineStatus;
+}
+
+export interface FontInstallResult {
+  installedFiles: string[];
+  inspectAfter: EnvInspectResult;
+}
+
 export interface DuanwenApi {
+  inspectEnv?(profileId?: string, comEnginePriority?: string): Promise<EnvInspectResult>;
+  installUserFonts?(profileId?: string): Promise<FontInstallResult | null>;
   listProfiles?(): Promise<{ presets: ProfileSummary[] }>;
   importProfile?(): Promise<{ profile: ProfileSummary } | null>;
   ingestText(text: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;

@@ -41,9 +41,26 @@ function registerSecurityHandlers(): void {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('duanwen:inspect-env', (_event, profileId?: string) =>
-    daemon.call('env.inspect', profileId ? { profileId } : {}),
+  ipcMain.handle('duanwen:inspect-env', (_event, profileId?: string, comEnginePriority?: string) =>
+    daemon.call('env.inspect', {
+      ...(profileId ? { profileId } : {}),
+      ...(comEnginePriority ? { comEnginePriority } : {}),
+    }),
   );
+
+  ipcMain.handle('duanwen:install-user-fonts', async (_event, profileId?: string) => {
+    const res = await dialog.showOpenDialog({
+      title: '选择企业国标字库目录（免管理员安装）',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return null;
+    }
+    return daemon.call('font.install_user', {
+      sourceDir: res.filePaths[0],
+      ...(profileId ? { profileId } : {}),
+    });
+  });
 
   ipcMain.handle('duanwen:ingest-text', (_event, text: string, allowStripLeadingLayoutIndent = true) =>
     daemon.call('doc.ingest', {
@@ -56,15 +73,22 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'duanwen:ingest-file',
-    (_event, filePath: string, allowStripLeadingLayoutIndent = true) => {
+    (
+      _event,
+      filePath: string,
+      allowStripLeadingLayoutIndent = true,
+      comEnginePriority = 'wps_first',
+    ) => {
       const ext = path.extname(filePath).toLowerCase();
-      const sourceType = ext === '.docx' ? 'docx' : ext === '.md' ? 'md' : 'txt';
+      const sourceType =
+        ext === '.docx' ? 'docx' : ext === '.doc' ? 'doc' : ext === '.md' ? 'md' : 'txt';
       return daemon.call('doc.ingest', {
         sourceType,
         filePath,
         profileId: 'by-xz-41-a-2020',
         sessionDir: path.join(currentSessionDir, crypto.randomUUID()),
         allowStripLeadingLayoutIndent,
+        comEnginePriority,
       });
     },
   );
@@ -85,8 +109,8 @@ function registerIpcHandlers(): void {
       title: '选择待排版文档',
       properties: ['openFile'],
       filters: [
-        { name: '支持的公文源文件', extensions: ['docx', 'md', 'txt'] },
-        { name: 'Word 文档', extensions: ['docx'] },
+        { name: '支持的公文源文件', extensions: ['docx', 'doc', 'md', 'txt'] },
+        { name: 'Word 文档', extensions: ['docx', 'doc'] },
         { name: 'Markdown / 纯文本', extensions: ['md', 'txt'] },
       ],
     });
