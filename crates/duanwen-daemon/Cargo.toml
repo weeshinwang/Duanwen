@@ -1,0 +1,11 @@
+[package]
+name = "duanwen-daemon"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+duanwen-core = { path = "../duanwen-core" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+zip.workspace = true

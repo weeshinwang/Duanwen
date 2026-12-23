@@ -1,0 +1,267 @@
+use duanwen_core::ingest::{
+    ingest_plain_text, ingest_txt_file, PlainTextIngestOptions, DEFAULT_PROFILE_ID,
+};
+use duanwen_core::integrity::IntegrityReport;
+use duanwen_core::ir::{OfficialDocumentIR, SourceType};
+use duanwen_core::ooxml::{export_docx_guarded, ExportError};
+use duanwen_core::platform::PlatformWorker;
+use duanwen_core::profile::get_builtin_profile;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+#[derive(Debug, Deserialize)]
+pub struct JsonRpcRequest {
+    pub jsonrpc: String,
+    pub id: Value,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JsonRpcResponse {
+    pub jsonrpc: String,
+    pub id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<JsonRpcError>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JsonRpcError {
+    pub code: i32,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnvInspectParams {
+    profile_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocIngestParams {
+    source_type: String,
+    file_path: Option<String>,
+    text: Option<String>,
+    original_file_name: Option<String>,
+    profile_id: Option<String>,
+    #[serde(default = "default_true")]
+    allow_strip_leading_layout_indent: bool,
+    #[serde(default)]
+    incognito: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocExportParams {
+    ir: OfficialDocumentIR,
+    output_path: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocExportResult {
+    output_path: String,
+    integrity_report: IntegrityReport,
+}
+
+pub struct DaemonServer<W: PlatformWorker> {
+    worker: W,
+}
+
+impl<W: PlatformWorker> DaemonServer<W> {
+    pub fn new(worker: W) -> Self {
+        Self { worker }
+    }
+
+    pub fn serve_ndjson<R: BufRead, O: Write>(&self, reader: R, mut writer: O) -> std::io::Result<()> {
+        for line_res in reader.lines() {
+            let line = line_res?;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let response = self.handle_line(trimmed);
+            let encoded = serde_json::to_string(&response)
+                .unwrap_or_else(|e| format!("{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32603,\"message\":\"{}\"}}}}", e));
+            writeln!(writer, "{encoded}")?;
+            writer.flush()?;
+        }
+        Ok(())
+    }
+
+    pub fn handle_line(&self, raw_line: &str) -> JsonRpcResponse {
+        let req: JsonRpcRequest = match serde_json::from_str(raw_line) {
+            Ok(r) => r,
+            Err(err) => {
+                return JsonRpcResponse::err(
+                    Value::Null,
+                    -32700,
+                    format!("JSON-RPC 请求解析失败：{err}"),
+                    None,
+                );
+            }
+        };
+
+        if req.jsonrpc != "2.0" {
+            return JsonRpcResponse::err(
+                req.id,
+                -32600,
+                "仅支持 JSON-RPC 2.0 协议".to_string(),
+                None,
+            );
+        }
+
+        match req.method.as_str() {
+            "env.inspect" => self.handle_env_inspect(req.id, req.params),
+            "doc.ingest" => self.handle_doc_ingest(req.id, req.params),
+            "doc.export" => self.handle_doc_export(req.id, req.params),
+            other => JsonRpcResponse::err(
+                req.id,
+                -32601,
+                format!("不支持的方法：{other}"),
+                None,
+            ),
+        }
+    }
+
+    fn handle_env_inspect(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: EnvInspectParams = if params.is_null() {
+            EnvInspectParams { profile_id: None }
+        } else {
+            match serde_json::from_value(params) {
+                Ok(p) => p,
+                Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+            }
+        };
+
+        let profile_id = parsed.profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID);
+        let profile = match get_builtin_profile(profile_id) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32001, e.to_string(), None),
+        };
+
+        match self.worker.inspect_env(&profile.required_fonts) {
+            Ok(result) => JsonRpcResponse::ok(id, serde_json::to_value(result).unwrap()),
+            Err(err) => JsonRpcResponse::err(id, -32002, err, None),
+        }
+    }
+
+    fn handle_doc_ingest(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: DocIngestParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+
+        let res = match parsed.source_type.as_str() {
+            "txt" => match parsed.file_path {
+                Some(ref fp) => ingest_txt_file(
+                    &PathBuf::from(fp),
+                    parsed.profile_id.as_deref(),
+                    parsed.allow_strip_leading_layout_indent,
+                    parsed.incognito,
+                ),
+                None => {
+                    return JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        "txt 模式必须提供 filePath".to_string(),
+                        None,
+                    );
+                }
+            },
+            "clipboard" => match parsed.text {
+                Some(ref text) => ingest_plain_text(
+                    text,
+                    PlainTextIngestOptions {
+                        source_type: SourceType::Clipboard,
+                        original_file_name: parsed.original_file_name,
+                        profile_id: parsed
+                            .profile_id
+                            .unwrap_or_else(|| DEFAULT_PROFILE_ID.to_string()),
+                        allow_strip_leading_layout_indent: parsed.allow_strip_leading_layout_indent,
+                        incognito: parsed.incognito,
+                    },
+                ),
+                None => {
+                    return JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        "clipboard 模式必须提供 text".to_string(),
+                        None,
+                    );
+                }
+            },
+            other => {
+                return JsonRpcResponse::err(
+                    id,
+                    -32602,
+                    format!("当前版本暂不支持该导入类型：{other}"),
+                    None,
+                );
+            }
+        };
+
+        match res {
+            Ok(ir) => JsonRpcResponse::ok(id, json!({ "ir": ir })),
+            Err(e) => JsonRpcResponse::err(id, -32010, e.to_string(), None),
+        }
+    }
+
+    fn handle_doc_export(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: DocExportParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+
+        let out_path = PathBuf::from(&parsed.output_path);
+        match export_docx_guarded(&parsed.ir, &out_path) {
+            Ok(report) => JsonRpcResponse::ok(
+                id,
+                serde_json::to_value(DocExportResult {
+                    output_path: parsed.output_path,
+                    integrity_report: report,
+                })
+                .unwrap(),
+            ),
+            Err(ExportError::Integrity(violation)) => JsonRpcResponse::err(
+                id,
+                -32065,
+                violation.to_string(),
+                Some(json!({ "kind": "INTEGRITY_VIOLATION" })),
+            ),
+            Err(err) => JsonRpcResponse::err(id, -32020, err.to_string(), None),
+        }
+    }
+}
+
+impl JsonRpcResponse {
+    fn ok(id: Value, result: Value) -> Self {
+        Self {
+            jsonrpc: "2.0".to_string(),
+            id,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    fn err(id: Value, code: i32, message: String, data: Option<Value>) -> Self {
+        Self {
+            jsonrpc: "2.0".to_string(),
+            id,
+            result: None,
+            error: Some(JsonRpcError { code, message, data }),
+        }
+    }
+}

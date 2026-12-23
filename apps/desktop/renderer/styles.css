@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+:root {
+  --brand-seal: #B91C1C;
+  --brand-ink: #1E293B;
+  --brand-paper: #FAF9F6;
+  --brand-pure: #FFFFFF;
+  --brand-ruler-light: #CBD5E1;
+  --brand-ruler-dark: #334155;
+}
+
+.paper-main-title {
+  font-family: "方正小标宋简体", "FZXiaoBiaoSong-B05S", "SimSun", serif;
+  font-size: 22px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.paper-h1 {
+  font-family: "黑体", "SimHei", sans-serif;
+  font-size: 16px;
+  line-height: 1.85;
+  text-indent: 2em;
+}
+
+.paper-h2 {
+  font-family: "楷体_GB2312", "KaiTi_GB2312", "KaiTi", serif;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.85;
+  text-indent: 2em;
+}
+
+.paper-h3,
+.paper-h4 {
+  font-family: "仿宋_GB2312", "FangSong_GB2312", "FangSong", serif;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.85;
+  text-indent: 2em;
+}
+
+.paper-body {
+  font-family: "仿宋_GB2312", "FangSong_GB2312", "FangSong", serif;
+  font-size: 16px;
+  line-height: 1.85;
+  text-indent: 2em;
+  text-align: justify;
+}
