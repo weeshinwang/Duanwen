@@ -43,13 +43,84 @@ function createFixtureIr(): OfficialDocumentIR {
   };
 }
 
+function createRichDocxIr(): OfficialDocumentIR {
+  return {
+    schemaVersion: '1.2.0',
+    docId: '00000000-0000-4000-8000-000000000002',
+    profileId: 'by-xz-41-a-2020',
+    sourceFingerprint: {
+      visibleCharSha256: 'rich123',
+      visibleCharCount: 25,
+      tableCount: 1,
+      formulaCount: 1,
+      passthroughNodeCount: 1,
+    },
+    userExplicitEditsCount: 0,
+    bodyBlocks: [
+      {
+        id: 'blk_0001',
+        kind: 'text',
+        role: 'body',
+        content: '重点指标：能耗 12m2（含 CO2）。',
+        spans: [
+          { start: 0, end: 5, kind: 'leadBold' },
+          { start: 11, end: 12, kind: 'sup' },
+          { start: 17, end: 18, kind: 'sub' },
+        ],
+        confidence: 0.9,
+        userConfirmed: false,
+        diagnostics: [
+          {
+            code: 'UNACCEPTED_TRACK_CHANGES',
+            severity: 'warning',
+            message: '含未接受修订',
+          },
+        ],
+      },
+      {
+        id: 'blk_0002',
+        kind: 'embedded_table',
+        fragmentPath: 'fragments/tbl_blk_0002.xml',
+        rows: 3,
+        cols: 4,
+        previewSummary: '车间 | 指标 | 完成率 | 备注',
+        normalizeStyle: true,
+      },
+      {
+        id: 'blk_0003',
+        kind: 'embedded_image',
+        assetPath: 'assets/images/img.png',
+        widthPx: 800,
+        heightPx: 450,
+        fitToTextWidth: true,
+      },
+      {
+        id: 'blk_0004',
+        kind: 'embedded_formula',
+        fragmentPath: 'fragments/omml_blk_0004.xml',
+        previewText: 'E=mc^2',
+      },
+      {
+        id: 'blk_0005',
+        kind: 'raw_passthrough',
+        ooxmlTag: 'mc:AlternateContent',
+        fragmentPath: 'fragments/raw_blk_0005.xml',
+        relatedAssets: ['assets/images/tbx.png'],
+        summary: '原样保留复杂元素',
+      },
+    ],
+  };
+}
+
 describe('Renderer Preload IPC Bridge 交互接缝', () => {
   let mockApi: DuanwenApi;
 
   beforeEach(() => {
     mockApi = {
       ingestText: vi.fn().mockResolvedValue({ ir: createFixtureIr() }),
+      ingestFile: vi.fn().mockResolvedValue({ ir: createFixtureIr(), sessionDir: 'C:\\tmp\\s1' }),
       ingestTxtFile: vi.fn().mockResolvedValue({ ir: createFixtureIr() }),
+      pickSourceFile: vi.fn().mockResolvedValue('C:\\docs\\notice.docx'),
       pickTxtFile: vi.fn().mockResolvedValue('C:\\docs\\notice.txt'),
       exportDocx: vi.fn().mockResolvedValue({
         outputPath: 'C:\\docs\\notice.docx',
@@ -97,7 +168,7 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文本文件' }));
+    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
     await waitFor(() => {
       expect(screen.getByTestId('block-main_title')).toBeInTheDocument();
     });
@@ -106,5 +177,25 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     await waitFor(() => {
       expect(screen.getByTestId('status-bar')).toHaveTextContent('可见字符流不一致');
     });
+  });
+
+  it('导入富结构文档后按顺序展示只读非文本摘要卡片、受限行内样式与未接受修订提示', async () => {
+    mockApi.ingestFile = vi.fn().mockResolvedValue({
+      ir: createRichDocxIr(),
+      sessionDir: 'C:\\tmp\\rich-session',
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('card-embedded-table')).toHaveTextContent('3 行 × 4 列');
+    });
+    expect(screen.getByTestId('card-embedded-image')).toHaveTextContent('800 × 450 像素');
+    expect(screen.getByTestId('card-embedded-formula')).toHaveTextContent('E=mc^2');
+    expect(screen.getByTestId('card-raw-passthrough')).toHaveTextContent('复杂排版元素（原样保留');
+    expect(screen.getByTestId('track-changes-warning')).toHaveTextContent('含未接受修订记录');
   });
 });

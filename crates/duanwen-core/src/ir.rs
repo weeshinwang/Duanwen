@@ -141,6 +141,7 @@ pub struct NumberingMeta {
 #[serde(rename_all = "snake_case")]
 pub enum NumberingSourceFormat {
     PlainText,
+    #[serde(rename = "word_numPr")]
     WordNumPr,
 }
 

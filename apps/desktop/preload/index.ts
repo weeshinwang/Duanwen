@@ -4,11 +4,14 @@ const duanwenApi = {
   inspectEnv: (profileId?: string) => ipcRenderer.invoke('duanwen:inspect-env', profileId),
   ingestText: (text: string, allowStripLeadingLayoutIndent = true) =>
     ipcRenderer.invoke('duanwen:ingest-text', text, allowStripLeadingLayoutIndent),
+  ingestFile: (filePath: string, allowStripLeadingLayoutIndent = true) =>
+    ipcRenderer.invoke('duanwen:ingest-file', filePath, allowStripLeadingLayoutIndent),
   ingestTxtFile: (filePath: string, allowStripLeadingLayoutIndent = true) =>
     ipcRenderer.invoke('duanwen:ingest-txt-file', filePath, allowStripLeadingLayoutIndent),
+  pickSourceFile: () => ipcRenderer.invoke('duanwen:pick-source-file'),
   pickTxtFile: () => ipcRenderer.invoke('duanwen:pick-txt-file'),
-  exportDocx: (ir: unknown, defaultFileName?: string) =>
-    ipcRenderer.invoke('duanwen:export-docx', ir, defaultFileName),
+  exportDocx: (ir: unknown, defaultFileName?: string, sessionDir?: string) =>
+    ipcRenderer.invoke('duanwen:export-docx', ir, defaultFileName, sessionDir),
 };
 
 contextBridge.exposeInMainWorld('duanwenApi', duanwenApi);

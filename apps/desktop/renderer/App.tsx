@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { BlockRole, OfficialDocumentIR, TextBlock } from './types';
+import type { BlockRole, BodyBlock, InlineSpan, OfficialDocumentIR } from './types';
 
 const ROLE_LABELS: Record<string, string> = {
   main_title: '主标题',
@@ -27,12 +27,149 @@ function paperClassForRole(role: BlockRole): string {
   }
 }
 
+function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNode {
+  if (!spans || spans.length === 0) {
+    return content;
+  }
+  const chars = Array.from(content);
+  const points = new Set<number>([0, chars.length]);
+  for (const sp of spans) {
+    const s = Math.max(0, Math.min(chars.length, sp.start));
+    const e = Math.max(0, Math.min(chars.length, sp.end));
+    if (s < e) {
+      points.add(s);
+      points.add(e);
+    }
+  }
+  const sorted = Array.from(points).sort((a, b) => a - b);
+  const nodes: React.ReactNode[] = [];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const s = sorted[i];
+    const e = sorted[i + 1];
+    const slice = chars.slice(s, e).join('');
+    let bold = false;
+    let sup = false;
+    let sub = false;
+    for (const sp of spans) {
+      if (sp.start <= s && e <= sp.end) {
+        if (sp.kind === 'leadBold' || sp.kind === 'inlineBold') bold = true;
+        if (sp.kind === 'sup') sup = true;
+        if (sp.kind === 'sub') sub = true;
+      }
+    }
+    let node: React.ReactNode = slice;
+    if (bold) node = <strong className="font-bold">{node}</strong>;
+    if (sup) node = <sup>{node}</sup>;
+    if (sub) node = <sub>{node}</sub>;
+    nodes.push(<React.Fragment key={`${s}-${e}`}>{node}</React.Fragment>);
+  }
+  return nodes;
+}
+
+function renderBodyBlock(block: BodyBlock): React.ReactNode {
+  switch (block.kind) {
+    case 'text': {
+      const hasTrackChange = (block.diagnostics ?? []).some(
+        (d) => d.code === 'UNACCEPTED_TRACK_CHANGES',
+      );
+      return (
+        <div
+          key={block.id}
+          data-testid={`block-${block.role}`}
+          className="group relative flex items-baseline gap-3"
+        >
+          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">
+            {ROLE_LABELS[block.role] ?? '正文'}
+          </span>
+          <div className="flex-1">
+            <p className={`text-[#1E293B] ${paperClassForRole(block.role)}`}>
+              {renderInlineSpans(block.content, block.spans)}
+            </p>
+            {hasTrackChange && (
+              <span
+                data-testid="track-changes-warning"
+                className="mt-1 inline-block rounded bg-[#B91C1C]/10 px-2 py-0.5 text-xs font-medium text-[#B91C1C]"
+              >
+                含未接受修订记录，建议先在原文档中确认
+              </span>
+            )}
+          </div>
+        </div>
+      );
+    }
+    case 'embedded_table':
+      return (
+        <div key={block.id} data-testid="card-embedded-table" className="my-2 flex items-start gap-3">
+          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">表格</span>
+          <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
+            <div className="font-semibold">
+              内嵌表格 · {block.rows} 行 × {block.cols} 列（只读保留，导出自动适配版心）
+            </div>
+            {block.previewSummary && (
+              <div className="mt-1 truncate text-[#334155]">表头摘要：{block.previewSummary}</div>
+            )}
+          </div>
+        </div>
+      );
+    case 'embedded_image':
+      return (
+        <div key={block.id} data-testid="card-embedded-image" className="my-2 flex items-start gap-3">
+          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">插图</span>
+          <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
+            <div className="font-semibold">
+              内嵌插图 · {block.widthPx} × {block.heightPx} 像素（只读保留，导出按版心居中适配）
+            </div>
+          </div>
+        </div>
+      );
+    case 'embedded_formula':
+      return (
+        <div
+          key={block.id}
+          data-testid="card-embedded-formula"
+          className="my-2 flex items-start gap-3"
+        >
+          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">公式</span>
+          <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
+            <div className="font-semibold">数学公式（只读原样保留）</div>
+            {block.previewText && (
+              <div className="mt-1 font-mono text-[#334155]">{block.previewText}</div>
+            )}
+          </div>
+        </div>
+      );
+    case 'raw_passthrough':
+      return (
+        <div
+          key={block.id}
+          data-testid="card-raw-passthrough"
+          className="my-2 flex items-start gap-3"
+        >
+          <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">
+            复杂元素
+          </span>
+          <div className="flex-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B]">
+            <div className="font-semibold">复杂排版元素（原样保留，不修改内容）</div>
+            {block.relatedAssets.length > 0 && (
+              <div className="mt-1 text-[#334155]">
+                已完整保留 {block.relatedAssets.length} 项关联图文素材
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    default:
+      return null;
+  }
+}
+
 type StatusTone = 'idle' | 'ok' | 'error';
 
 export function App() {
   const [draftText, setDraftText] = useState('');
   const [stripLeadingIndent, setStripLeadingIndent] = useState(true);
   const [ir, setIr] = useState<OfficialDocumentIR | null>(null);
+  const [sessionDir, setSessionDir] = useState<string | undefined>(undefined);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
@@ -47,16 +184,17 @@ export function App() {
     }
     if (!draftText.trim()) {
       setStatusTone('error');
-      setStatusMessage('请先粘贴公文正文或选择文本文件');
+      setStatusMessage('请先粘贴公文正文或选择文档文件');
       return;
     }
     setBusyLabel('正在解析文档…');
     try {
       const res = await api.ingestText(draftText, stripLeadingIndent);
       setIr(res.ir);
+      setSessionDir(res.sessionDir);
       setStatusTone('ok');
       setStatusMessage(
-        `已完成识别：共 ${res.ir.bodyBlocks.length} 段，${res.ir.sourceFingerprint.visibleCharCount} 字`,
+        `已完成识别：共 ${res.ir.bodyBlocks.length} 项内容，${res.ir.sourceFingerprint.visibleCharCount} 字`,
       );
     } catch (err) {
       setStatusTone('error');
@@ -66,23 +204,26 @@ export function App() {
     }
   }
 
-  async function handlePickTxtFile() {
+  async function handlePickSourceFile() {
     if (!api) {
       setStatusTone('error');
       setStatusMessage('未检测到本地排版服务');
       return;
     }
-    const filePath = await api.pickTxtFile();
+    const picker = api.pickSourceFile ?? api.pickTxtFile;
+    const filePath = await picker();
     if (!filePath) {
       return;
     }
     setBusyLabel('正在读取文件…');
     try {
-      const res = await api.ingestTxtFile(filePath, stripLeadingIndent);
+      const ingestFn = api.ingestFile ?? api.ingestTxtFile;
+      const res = await ingestFn(filePath, stripLeadingIndent);
       setIr(res.ir);
+      setSessionDir(res.sessionDir);
       setStatusTone('ok');
       setStatusMessage(
-        `已导入文件：共 ${res.ir.bodyBlocks.length} 段，${res.ir.sourceFingerprint.visibleCharCount} 字`,
+        `已导入文件：共 ${res.ir.bodyBlocks.length} 项内容，${res.ir.sourceFingerprint.visibleCharCount} 字`,
       );
     } catch (err) {
       setStatusTone('error');
@@ -98,15 +239,16 @@ export function App() {
     }
     setBusyLabel('正在排版并校验内容完整性…');
     try {
-      const res = await api.exportDocx(ir);
+      const res = await api.exportDocx(ir, undefined, sessionDir);
       if (!res) {
         setStatusTone('idle');
         setStatusMessage('已取消导出');
         return;
       }
       setStatusTone('ok');
+      const r = res.integrityReport;
       setStatusMessage(
-        `导出成功（内容零增删校验通过：${res.integrityReport.visibleCharCount} 字）`,
+        `导出成功（内容零增删校验通过：${r.visibleCharCount} 字、${r.verifiedTables} 表、${r.verifiedImages} 图、${r.verifiedFormulas} 公式）`,
       );
     } catch (err) {
       setStatusTone('error');
@@ -116,9 +258,7 @@ export function App() {
     }
   }
 
-  const textBlocks = (ir?.bodyBlocks ?? []).filter(
-    (b): b is TextBlock => b.kind === 'text',
-  );
+  const blocks = ir?.bodyBlocks ?? [];
 
   return (
     <div className="flex h-screen flex-col bg-[#FAF9F6] text-[#1E293B]">
@@ -136,11 +276,11 @@ export function App() {
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={handlePickTxtFile}
+            onClick={handlePickSourceFile}
             disabled={Boolean(busyLabel)}
             className="min-w-[116px] rounded border border-[#CBD5E1] bg-white px-3 py-1.5 text-sm font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-50"
           >
-            选择文本文件
+            选择文档文件
           </button>
           <button
             type="button"
@@ -160,7 +300,7 @@ export function App() {
             aria-label="待排版文稿"
             value={draftText}
             onChange={(e) => setDraftText(e.target.value)}
-            placeholder="在此粘贴公文正文，或点击右上角选择文本文件…"
+            placeholder="在此粘贴公文正文，或点击右上角导入 Word / Markdown / 文本文件…"
             className="min-h-0 flex-1 resize-none rounded border border-[#CBD5E1] bg-[#FAF9F6] p-3 text-sm leading-6 text-[#1E293B] focus:border-[#1E293B] focus:outline-none"
           />
           <label className="mt-3 flex items-center gap-2 text-xs text-[#334155]">
@@ -186,27 +326,12 @@ export function App() {
             data-testid="a4-paper"
             className="mx-auto min-h-[780px] max-w-[794px] border border-[#CBD5E1] bg-white px-16 py-14"
           >
-            {textBlocks.length === 0 ? (
+            {blocks.length === 0 ? (
               <div className="flex h-64 items-center justify-center text-sm text-[#334155]">
-                请在左侧粘贴文稿或导入文本文件以预览公文版面
+                请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面
               </div>
             ) : (
-              <div className="space-y-1">
-                {textBlocks.map((block) => (
-                  <div
-                    key={block.id}
-                    data-testid={`block-${block.role}`}
-                    className="group relative flex items-baseline gap-3"
-                  >
-                    <span className="w-16 shrink-0 select-none text-right text-xs text-[#64748B]">
-                      {ROLE_LABELS[block.role] ?? '正文'}
-                    </span>
-                    <p className={`flex-1 text-[#1E293B] ${paperClassForRole(block.role)}`}>
-                      {block.content}
-                    </p>
-                  </div>
-                ))}
-              </div>
+              <div className="space-y-1">{blocks.map((block) => renderBodyBlock(block))}</div>
             )}
           </div>
         </main>

@@ -19,20 +19,79 @@ export type BlockRole =
   | 'signature_date'
   | 'postscript';
 
+export interface InlineSpan {
+  start: number;
+  end: number;
+  kind: 'leadBold' | 'inlineBold' | 'sup' | 'sub';
+}
+
+export interface BlockDiagnostic {
+  code: string;
+  severity: 'warning' | 'info';
+  message: string;
+}
+
 export interface TextBlock {
   id: string;
   kind: 'text';
   role: BlockRole;
   content: string;
+  spans?: InlineSpan[];
   confidence: number;
   userConfirmed: boolean;
+  diagnostics?: BlockDiagnostic[];
 }
 
-export type BodyBlock = TextBlock | { id: string; kind: string };
+export interface EmbeddedTableBlock {
+  id: string;
+  kind: 'embedded_table';
+  fragmentPath: string;
+  rows: number;
+  cols: number;
+  previewSummary?: string | null;
+  normalizeStyle: boolean;
+}
+
+export interface EmbeddedImageBlock {
+  id: string;
+  kind: 'embedded_image';
+  assetPath: string;
+  widthPx: number;
+  heightPx: number;
+  fitToTextWidth: boolean;
+}
+
+export interface EmbeddedFormulaBlock {
+  id: string;
+  kind: 'embedded_formula';
+  fragmentPath: string;
+  previewText?: string | null;
+}
+
+export interface RawPassthroughBlock {
+  id: string;
+  kind: 'raw_passthrough';
+  ooxmlTag: string;
+  fragmentPath: string;
+  relatedAssets: string[];
+  summary?: string | null;
+}
+
+export type BodyBlock =
+  | TextBlock
+  | EmbeddedTableBlock
+  | EmbeddedImageBlock
+  | EmbeddedFormulaBlock
+  | RawPassthroughBlock
+  | { id: string; kind: 'footer_stamp' };
 
 export interface SourceFingerprint {
   visibleCharSha256: string;
   visibleCharCount: number;
+  imageAssetHashes?: string[];
+  tableCount?: number;
+  formulaCount?: number;
+  passthroughNodeCount?: number;
 }
 
 export interface OfficialDocumentIR {
@@ -46,6 +105,7 @@ export interface OfficialDocumentIR {
 
 export interface IngestResult {
   ir: OfficialDocumentIR;
+  sessionDir?: string;
 }
 
 export interface IntegrityReport {
@@ -63,9 +123,15 @@ export interface ExportResult {
 
 export interface DuanwenApi {
   ingestText(text: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
+  ingestFile?(filePath: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
   ingestTxtFile(filePath: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
+  pickSourceFile?(): Promise<string | null>;
   pickTxtFile(): Promise<string | null>;
-  exportDocx(ir: OfficialDocumentIR, defaultFileName?: string): Promise<ExportResult | null>;
+  exportDocx(
+    ir: OfficialDocumentIR,
+    defaultFileName?: string,
+    sessionDir?: string,
+  ): Promise<ExportResult | null>;
 }
 
 declare global {

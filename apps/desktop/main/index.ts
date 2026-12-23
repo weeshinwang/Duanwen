@@ -44,14 +44,47 @@ function registerIpcHandlers(): void {
     }),
   );
 
-  ipcMain.handle('duanwen:ingest-txt-file', (_event, filePath: string, allowStripLeadingLayoutIndent = true) =>
-    daemon.call('doc.ingest', {
-      sourceType: 'txt',
-      filePath,
-      profileId: 'by-xz-41-a-2020',
-      allowStripLeadingLayoutIndent,
-    }),
+  ipcMain.handle(
+    'duanwen:ingest-file',
+    (_event, filePath: string, allowStripLeadingLayoutIndent = true) => {
+      const ext = path.extname(filePath).toLowerCase();
+      const sourceType = ext === '.docx' ? 'docx' : ext === '.md' ? 'md' : 'txt';
+      return daemon.call('doc.ingest', {
+        sourceType,
+        filePath,
+        profileId: 'by-xz-41-a-2020',
+        sessionDir: path.join(currentSessionDir, crypto.randomUUID()),
+        allowStripLeadingLayoutIndent,
+      });
+    },
   );
+
+  ipcMain.handle(
+    'duanwen:ingest-txt-file',
+    (_event, filePath: string, allowStripLeadingLayoutIndent = true) =>
+      daemon.call('doc.ingest', {
+        sourceType: 'txt',
+        filePath,
+        profileId: 'by-xz-41-a-2020',
+        allowStripLeadingLayoutIndent,
+      }),
+  );
+
+  ipcMain.handle('duanwen:pick-source-file', async () => {
+    const res = await dialog.showOpenDialog({
+      title: '选择待排版文档',
+      properties: ['openFile'],
+      filters: [
+        { name: '支持的公文源文件', extensions: ['docx', 'md', 'txt'] },
+        { name: 'Word 文档', extensions: ['docx'] },
+        { name: 'Markdown / 纯文本', extensions: ['md', 'txt'] },
+      ],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return null;
+    }
+    return res.filePaths[0];
+  });
 
   ipcMain.handle('duanwen:pick-txt-file', async () => {
     const res = await dialog.showOpenDialog({
@@ -65,17 +98,24 @@ function registerIpcHandlers(): void {
     return res.filePaths[0];
   });
 
-  ipcMain.handle('duanwen:export-docx', async (_event, ir: unknown, defaultFileName?: string) => {
-    const res = await dialog.showSaveDialog({
-      title: '导出排版成品',
-      defaultPath: defaultFileName || '端文公文成品.docx',
-      filters: [{ name: 'Word 文档', extensions: ['docx'] }],
-    });
-    if (res.canceled || !res.filePath) {
-      return null;
-    }
-    return daemon.call('doc.export', { ir, outputPath: res.filePath });
-  });
+  ipcMain.handle(
+    'duanwen:export-docx',
+    async (_event, ir: unknown, defaultFileName?: string, sessionDir?: string) => {
+      const res = await dialog.showSaveDialog({
+        title: '导出排版成品',
+        defaultPath: defaultFileName || '端文公文成品.docx',
+        filters: [{ name: 'Word 文档', extensions: ['docx'] }],
+      });
+      if (res.canceled || !res.filePath) {
+        return null;
+      }
+      return daemon.call('doc.export', {
+        ir,
+        outputPath: res.filePath,
+        ...(sessionDir ? { sessionDir } : {}),
+      });
+    },
+  );
 }
 
 function createMainWindow(): BrowserWindow {

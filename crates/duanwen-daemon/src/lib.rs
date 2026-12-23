@@ -1,9 +1,12 @@
+use duanwen_core::ingest::docx::ingest_docx_file;
+use duanwen_core::ingest::markdown::{ingest_markdown_file, ingest_markdown_str};
 use duanwen_core::ingest::{
-    ingest_plain_text, ingest_txt_file, PlainTextIngestOptions, DEFAULT_PROFILE_ID,
+    default_session_dir, ingest_plain_text, ingest_txt_file, PlainTextIngestOptions,
+    DEFAULT_PROFILE_ID,
 };
 use duanwen_core::integrity::IntegrityReport;
 use duanwen_core::ir::{OfficialDocumentIR, SourceType};
-use duanwen_core::ooxml::{export_docx_guarded, ExportError};
+use duanwen_core::ooxml::{export_docx_guarded_with_session, ExportError};
 use duanwen_core::platform::PlatformWorker;
 use duanwen_core::profile::get_builtin_profile;
 use serde::{Deserialize, Serialize};
@@ -52,6 +55,7 @@ struct DocIngestParams {
     text: Option<String>,
     original_file_name: Option<String>,
     profile_id: Option<String>,
+    session_dir: Option<String>,
     #[serde(default = "default_true")]
     allow_strip_leading_layout_indent: bool,
     #[serde(default)]
@@ -67,6 +71,7 @@ fn default_true() -> bool {
 struct DocExportParams {
     ir: OfficialDocumentIR,
     output_path: String,
+    session_dir: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -93,8 +98,12 @@ impl<W: PlatformWorker> DaemonServer<W> {
                 continue;
             }
             let response = self.handle_line(trimmed);
-            let encoded = serde_json::to_string(&response)
-                .unwrap_or_else(|e| format!("{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32603,\"message\":\"{}\"}}}}", e));
+            let encoded = serde_json::to_string(&response).unwrap_or_else(|e| {
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":-32603,\"message\":\"{}\"}}}}",
+                    e
+                )
+            });
             writeln!(writer, "{encoded}")?;
             writer.flush()?;
         }
@@ -127,12 +136,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
             "env.inspect" => self.handle_env_inspect(req.id, req.params),
             "doc.ingest" => self.handle_doc_ingest(req.id, req.params),
             "doc.export" => self.handle_doc_export(req.id, req.params),
-            other => JsonRpcResponse::err(
-                req.id,
-                -32601,
-                format!("不支持的方法：{other}"),
-                None,
-            ),
+            other => JsonRpcResponse::err(req.id, -32601, format!("不支持的方法：{other}"), None),
         }
     }
 
@@ -164,25 +168,104 @@ impl<W: PlatformWorker> DaemonServer<W> {
             Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
         };
 
-        let res = match parsed.source_type.as_str() {
-            "txt" => match parsed.file_path {
-                Some(ref fp) => ingest_txt_file(
+        let session_override = parsed.session_dir.map(PathBuf::from);
+        match parsed.source_type.as_str() {
+            "docx" => {
+                let Some(ref fp) = parsed.file_path else {
+                    return JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        "docx 模式必须提供 filePath".to_string(),
+                        None,
+                    );
+                };
+                match ingest_docx_file(
                     &PathBuf::from(fp),
+                    session_override,
                     parsed.profile_id.as_deref(),
                     parsed.allow_strip_leading_layout_indent,
                     parsed.incognito,
-                ),
-                None => {
+                ) {
+                    Ok(res) => JsonRpcResponse::ok(
+                        id,
+                        json!({
+                            "ir": res.ir,
+                            "sessionDir": res.session_dir.to_string_lossy(),
+                        }),
+                    ),
+                    Err(e) => JsonRpcResponse::err(id, -32010, e.to_string(), None),
+                }
+            }
+            "md" => {
+                let res = if let Some(ref fp) = parsed.file_path {
+                    ingest_markdown_file(
+                        &PathBuf::from(fp),
+                        parsed.profile_id.as_deref(),
+                        parsed.allow_strip_leading_layout_indent,
+                        parsed.incognito,
+                    )
+                } else if let Some(ref text) = parsed.text {
+                    ingest_markdown_str(
+                        text,
+                        parsed.original_file_name,
+                        parsed.profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID),
+                        parsed.allow_strip_leading_layout_indent,
+                        parsed.incognito,
+                    )
+                } else {
+                    return JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        "md 模式必须提供 filePath 或 text".to_string(),
+                        None,
+                    );
+                };
+                match res {
+                    Ok(ir) => {
+                        let sdir = session_override.unwrap_or_else(|| default_session_dir(&ir.doc_id));
+                        JsonRpcResponse::ok(
+                            id,
+                            json!({ "ir": ir, "sessionDir": sdir.to_string_lossy() }),
+                        )
+                    }
+                    Err(e) => JsonRpcResponse::err(id, -32010, e.to_string(), None),
+                }
+            }
+            "txt" => {
+                let Some(ref fp) = parsed.file_path else {
                     return JsonRpcResponse::err(
                         id,
                         -32602,
                         "txt 模式必须提供 filePath".to_string(),
                         None,
                     );
+                };
+                match ingest_txt_file(
+                    &PathBuf::from(fp),
+                    parsed.profile_id.as_deref(),
+                    parsed.allow_strip_leading_layout_indent,
+                    parsed.incognito,
+                ) {
+                    Ok(ir) => {
+                        let sdir = session_override.unwrap_or_else(|| default_session_dir(&ir.doc_id));
+                        JsonRpcResponse::ok(
+                            id,
+                            json!({ "ir": ir, "sessionDir": sdir.to_string_lossy() }),
+                        )
+                    }
+                    Err(e) => JsonRpcResponse::err(id, -32010, e.to_string(), None),
                 }
-            },
-            "clipboard" => match parsed.text {
-                Some(ref text) => ingest_plain_text(
+            }
+            "clipboard" => {
+                let Some(ref text) = parsed.text else {
+                    return JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        "clipboard 模式必须提供 text".to_string(),
+                        None,
+                    );
+                };
+                match ingest_plain_text(
                     text,
                     PlainTextIngestOptions {
                         source_type: SourceType::Clipboard,
@@ -193,29 +276,23 @@ impl<W: PlatformWorker> DaemonServer<W> {
                         allow_strip_leading_layout_indent: parsed.allow_strip_leading_layout_indent,
                         incognito: parsed.incognito,
                     },
-                ),
-                None => {
-                    return JsonRpcResponse::err(
-                        id,
-                        -32602,
-                        "clipboard 模式必须提供 text".to_string(),
-                        None,
-                    );
+                ) {
+                    Ok(ir) => {
+                        let sdir = session_override.unwrap_or_else(|| default_session_dir(&ir.doc_id));
+                        JsonRpcResponse::ok(
+                            id,
+                            json!({ "ir": ir, "sessionDir": sdir.to_string_lossy() }),
+                        )
+                    }
+                    Err(e) => JsonRpcResponse::err(id, -32010, e.to_string(), None),
                 }
-            },
-            other => {
-                return JsonRpcResponse::err(
-                    id,
-                    -32602,
-                    format!("当前版本暂不支持该导入类型：{other}"),
-                    None,
-                );
             }
-        };
-
-        match res {
-            Ok(ir) => JsonRpcResponse::ok(id, json!({ "ir": ir })),
-            Err(e) => JsonRpcResponse::err(id, -32010, e.to_string(), None),
+            other => JsonRpcResponse::err(
+                id,
+                -32602,
+                format!("当前版本暂不支持该导入类型：{other}"),
+                None,
+            ),
         }
     }
 
@@ -226,7 +303,8 @@ impl<W: PlatformWorker> DaemonServer<W> {
         };
 
         let out_path = PathBuf::from(&parsed.output_path);
-        match export_docx_guarded(&parsed.ir, &out_path) {
+        let sdir = parsed.session_dir.map(PathBuf::from);
+        match export_docx_guarded_with_session(&parsed.ir, sdir.as_deref(), &out_path) {
             Ok(report) => JsonRpcResponse::ok(
                 id,
                 serde_json::to_value(DocExportResult {
@@ -240,6 +318,12 @@ impl<W: PlatformWorker> DaemonServer<W> {
                 -32065,
                 violation.to_string(),
                 Some(json!({ "kind": "INTEGRITY_VIOLATION" })),
+            ),
+            Err(ExportError::PassthroughFailure { block_id, reason }) => JsonRpcResponse::err(
+                id,
+                -32066,
+                format!("非文本或透传元素落盘受阻（{block_id}）：{reason}"),
+                Some(json!({ "kind": "PASSTHROUGH_BLOCKED", "blockId": block_id })),
             ),
             Err(err) => JsonRpcResponse::err(id, -32020, err.to_string(), None),
         }

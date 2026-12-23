@@ -1,3 +1,7 @@
+pub mod docx;
+pub(crate) mod docx_xml;
+pub mod markdown;
+
 use crate::classifier::{
     strip_leading_layout_indent, BlockClassifier, DeterministicClassifier, RawParagraphHint,
 };
@@ -7,7 +11,7 @@ use crate::ir::{
 };
 use crate::profile::{get_builtin_profile, ProfileError};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
@@ -20,7 +24,11 @@ pub enum IngestError {
     Io(#[from] std::io::Error),
     #[error("规范预设无效：{0}")]
     Profile(#[from] ProfileError),
-    #[error("源文档不包含任何可见文本段落")]
+    #[error("解析源文档失败：{0}")]
+    Parse(String),
+    #[error("无法安全透传未建模元素（{block_id}）：{reason}")]
+    UnsafePassthrough { block_id: String, reason: String },
+    #[error("源文档不包含任何可见内容")]
     EmptyDocument,
 }
 
@@ -57,6 +65,12 @@ pub fn empty_table_cell_hash() -> String {
     hex::encode(Sha256::digest(b""))
 }
 
+pub fn default_session_dir(doc_id: &str) -> PathBuf {
+    std::env::temp_dir()
+        .join("duanwen-sessions")
+        .join(doc_id)
+}
+
 pub fn ingest_txt_file(
     path: &Path,
     profile_id: Option<&str>,
@@ -64,9 +78,7 @@ pub fn ingest_txt_file(
     incognito: bool,
 ) -> Result<OfficialDocumentIR, IngestError> {
     let raw = std::fs::read_to_string(path)?;
-    let original_file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned());
+    let original_file_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
     ingest_plain_text(
         &raw,
         PlainTextIngestOptions {
@@ -175,12 +187,11 @@ pub fn ingest_plain_text(
     })
 }
 
-fn utc_timestamp_rfc3339() -> String {
+pub(crate) fn utc_timestamp_rfc3339() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // Civil date conversion from Unix days (Howard Hinnant algorithm)
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let hour = rem / 3_600;

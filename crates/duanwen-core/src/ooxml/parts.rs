@@ -1,17 +1,40 @@
+use crate::ooxml::elements::ExtraRel;
 use crate::profile::RegulationProfile;
 
-pub fn content_types_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+pub fn content_types_xml(extra_extensions: &[String]) -> String {
+    let mut defaults = String::from(
+        r#"  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>"#,
+    );
+    for ext in extra_extensions {
+        if ext == "rels" || ext == "xml" {
+            continue;
+        }
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "emf" => "image/x-emf",
+            "wmf" => "image/x-wmf",
+            _ => "application/octet-stream",
+        };
+        defaults.push_str(&format!(
+            "\n  <Default Extension=\"{ext}\" ContentType=\"{mime}\"/>"
+        ));
+    }
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
+{defaults}
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
   <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
   <Override PartName="/word/footer2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
 </Types>"#
-        .to_string()
+    )
 }
 
 pub fn root_rels_xml() -> String {
@@ -22,15 +45,31 @@ pub fn root_rels_xml() -> String {
         .to_string()
 }
 
-pub fn document_rels_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+pub fn document_rels_xml(extra_rels: &[ExtraRel]) -> String {
+    let mut rows = String::from(
+        r#"  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
   <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/>
-  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>"#,
+    );
+    for rel in extra_rels {
+        let mode_attr = rel
+            .target_mode
+            .as_deref()
+            .map(|m| format!(r#" TargetMode="{m}""#))
+            .unwrap_or_default();
+        rows.push_str(&format!(
+            "\n  <Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"{}/>",
+            rel.id, rel.rel_type, rel.target, mode_attr
+        ));
+    }
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+{rows}
 </Relationships>"#
-        .to_string()
+    )
 }
 
 pub fn styles_xml(profile: &RegulationProfile) -> String {
@@ -83,10 +122,7 @@ pub fn settings_xml(profile: &RegulationProfile) -> String {
 pub fn page_number_footer_xml(profile: &RegulationProfile, align: &str) -> String {
     let pn = &profile.page_number;
     let half_pt = (pn.size_pt * 2.0).round() as u32;
-    let (prefix, suffix) = pn
-        .format
-        .split_once("{n}")
-        .unwrap_or(("—", "—"));
+    let (prefix, suffix) = pn.format.split_once("{n}").unwrap_or(("—", "—"));
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">

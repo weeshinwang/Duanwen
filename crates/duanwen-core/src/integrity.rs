@@ -4,7 +4,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -25,7 +25,7 @@ pub enum IntegrityViolation {
         expected_count: usize,
         actual_count: usize,
     },
-    #[error("表格或公式保真校验失败：{detail}")]
+    #[error("表格、公式或透传节点保真校验失败：{detail}")]
     StructuredElementMismatch { detail: String },
     #[error("检测到悬空关系引用 rId：{dangling_rids:?}")]
     DanglingRelationship { dangling_rids: Vec<String> },
@@ -43,7 +43,7 @@ pub struct IntegrityReport {
     pub verified_passthrough_nodes: usize,
 }
 
-/// 阶段 6.5 Fail-Closed 导出守卫：任意不匹配均阻断落盘，绝不覆盖目标文件
+/// 阶段 6.5 Fail-Closed 导出守卫：四项确定性强校验，任意不匹配均阻断落盘
 pub fn verify_exported_docx(
     expected: &SourceFingerprint,
     exported_docx_path: &Path,
@@ -76,14 +76,18 @@ pub fn verify_exported_docx(
     if actual.table_count != expected.table_count
         || actual.table_cell_text_sha256 != expected.table_cell_text_sha256
         || actual.formula_count != expected.formula_count
+        || actual.passthrough_node_count != expected.passthrough_node_count
     {
         return Err(IntegrityViolation::StructuredElementMismatch {
             detail: format!(
-                "tables: {}/{}, formulas: {}/{}",
+                "tables: {}/{}, tableHashMatch: {}, formulas: {}/{}, passthrough: {}/{}",
                 actual.table_count,
                 expected.table_count,
+                actual.table_cell_text_sha256 == expected.table_cell_text_sha256,
                 actual.formula_count,
-                expected.formula_count
+                expected.formula_count,
+                actual.passthrough_node_count,
+                expected.passthrough_node_count,
             ),
         });
     }
@@ -95,7 +99,7 @@ pub fn verify_exported_docx(
         verified_images: actual.image_asset_hashes.len(),
         verified_tables: actual.table_count,
         verified_formulas: actual.formula_count,
-        verified_passthrough_nodes: expected.passthrough_node_count,
+        verified_passthrough_nodes: actual.passthrough_node_count,
     })
 }
 
@@ -114,13 +118,13 @@ pub fn extract_docx_fingerprint(
         .read_to_string(&mut document_xml)
         .map_err(|e| IntegrityViolation::ParseError(e.to_string()))?;
 
-    let (paragraphs, table_count, table_cells, formula_count) =
-        parse_document_xml_content(&document_xml)?;
-    let (visible_char_sha256, visible_char_count) = compute_text_stream_fingerprint(&paragraphs);
-    let table_cell_text_sha256 = hex::encode(Sha256::digest(table_cells.join("\n").as_bytes()));
+    let parsed = parse_document_xml_content(&document_xml)?;
+    let (visible_char_sha256, visible_char_count) =
+        compute_text_stream_fingerprint(&parsed.paragraphs);
+    let table_cell_text_sha256 =
+        hex::encode(Sha256::digest(parsed.table_cells.join("\n").as_bytes()));
 
-    let mut excluded_counts: std::collections::HashMap<&str, usize> =
-        std::collections::HashMap::new();
+    let mut excluded_counts: HashMap<&str, usize> = HashMap::new();
     for h in exclude_attachment_hashes {
         *excluded_counts.entry(h.as_str()).or_insert(0) += 1;
     }
@@ -152,27 +156,38 @@ pub fn extract_docx_fingerprint(
         visible_char_count,
         image_asset_hashes,
         table_cell_text_sha256,
-        table_count,
-        formula_count,
-        passthrough_node_count: 0,
+        table_count: parsed.table_count,
+        formula_count: parsed.formula_count,
+        passthrough_node_count: parsed.passthrough_node_count,
     })
 }
 
-fn parse_document_xml_content(
-    xml: &str,
-) -> Result<(Vec<String>, usize, Vec<String>, usize), IntegrityViolation> {
+struct ParsedDocxContent {
+    paragraphs: Vec<String>,
+    table_count: usize,
+    table_cells: Vec<String>,
+    formula_count: usize,
+    passthrough_node_count: usize,
+}
+
+fn parse_document_xml_content(xml: &str) -> Result<ParsedDocxContent, IntegrityViolation> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
 
     let mut paragraphs: Vec<String> = Vec::new();
     let mut current_para: Option<String> = None;
+    let mut para_is_passthrough = false;
     let mut in_text_node = false;
     let mut table_depth: usize = 0;
     let mut table_count: usize = 0;
     let mut table_cells: Vec<String> = Vec::new();
     let mut in_cell = false;
     let mut current_cell = String::new();
+    let mut formula_depth: usize = 0;
     let mut formula_count: usize = 0;
+    let mut txbx_depth: usize = 0;
+    let mut sdt_depth: usize = 0;
+    let mut passthrough_node_count: usize = 0;
 
     loop {
         match reader.read_event() {
@@ -180,59 +195,91 @@ fn parse_document_xml_content(
                 let name = e.name();
                 let local = local_name(name.as_ref());
                 match local {
-                    b"tbl" => {
+                    b"sdt" if table_depth == 0 && sdt_depth == 0 => {
+                        sdt_depth += 1;
+                        passthrough_node_count += 1;
+                    }
+                    b"sdt" => sdt_depth += 1,
+                    b"txbxContent" => {
+                        if txbx_depth == 0 && table_depth == 0 && sdt_depth == 0 {
+                            para_is_passthrough = true;
+                        }
+                        txbx_depth += 1;
+                    }
+                    b"AlternateContent" | b"pict" | b"chart" | b"relIds" => {
+                        if table_depth == 0 && sdt_depth == 0 {
+                            para_is_passthrough = true;
+                        }
+                    }
+                    b"tbl" if txbx_depth == 0 && sdt_depth == 0 => {
                         if table_depth == 0 {
                             table_count += 1;
                         }
                         table_depth += 1;
                     }
-                    b"tc" => {
+                    b"tc" if table_depth > 0 => {
                         in_cell = true;
                         current_cell.clear();
                     }
-                    b"p" if table_depth == 0 => {
+                    b"p" if table_depth == 0 && txbx_depth == 0 && sdt_depth == 0 => {
                         current_para = Some(String::new());
+                        para_is_passthrough = false;
                     }
-                    b"t" => {
+                    b"t" if formula_depth == 0 && txbx_depth == 0 && sdt_depth == 0 => {
                         in_text_node = true;
                     }
-                    b"oMath" | b"oMathPara" => {
-                        formula_count += 1;
+                    b"oMathPara" | b"oMath" if txbx_depth == 0 && sdt_depth == 0 => {
+                        if formula_depth == 0 {
+                            formula_count += 1;
+                        }
+                        formula_depth += 1;
                     }
                     _ => {}
                 }
             }
-            Ok(Event::Text(e)) => {
-                if in_text_node {
-                    let decoded = e
-                        .unescape()
-                        .map_err(|err| IntegrityViolation::ParseError(err.to_string()))?;
-                    if table_depth > 0 && in_cell {
-                        current_cell.push_str(&decoded);
-                    } else if let Some(ref mut p) = current_para {
-                        p.push_str(&decoded);
-                    }
+            Ok(Event::Empty(e)) => {
+                let name = e.name();
+                let local = local_name(name.as_ref());
+                if (local == b"chart" || local == b"relIds") && table_depth == 0 && sdt_depth == 0 {
+                    para_is_passthrough = true;
+                }
+            }
+            Ok(Event::Text(e)) if in_text_node => {
+                let decoded = e
+                    .unescape()
+                    .map_err(|err| IntegrityViolation::ParseError(err.to_string()))?;
+                if table_depth > 0 && in_cell {
+                    current_cell.push_str(&decoded);
+                } else if let Some(ref mut p) = current_para {
+                    p.push_str(&decoded);
                 }
             }
             Ok(Event::End(e)) => {
                 let name = e.name();
                 let local = local_name(name.as_ref());
                 match local {
-                    b"t" => {
-                        in_text_node = false;
-                    }
-                    b"p" if table_depth == 0 => {
-                        if let Some(p) = current_para.take() {
-                            paragraphs.push(p);
+                    b"t" => in_text_node = false,
+                    b"oMathPara" | b"oMath" => formula_depth = formula_depth.saturating_sub(1),
+                    b"txbxContent" => txbx_depth = txbx_depth.saturating_sub(1),
+                    b"sdt" => sdt_depth = sdt_depth.saturating_sub(1),
+                    b"p" if table_depth == 0 && txbx_depth == 0 && sdt_depth == 0 => {
+                        if para_is_passthrough {
+                            passthrough_node_count += 1;
+                            current_para = None;
+                            para_is_passthrough = false;
+                        } else if let Some(p) = current_para.take() {
+                            if !p.is_empty() {
+                                paragraphs.push(p);
+                            }
                         }
                     }
-                    b"tc" => {
+                    b"tc" if table_depth > 0 => {
                         if in_cell {
                             table_cells.push(std::mem::take(&mut current_cell));
                             in_cell = false;
                         }
                     }
-                    b"tbl" => {
+                    b"tbl" if txbx_depth == 0 && sdt_depth == 0 => {
                         table_depth = table_depth.saturating_sub(1);
                     }
                     _ => {}
@@ -244,13 +291,26 @@ fn parse_document_xml_content(
         }
     }
 
-    Ok((paragraphs, table_count, table_cells, formula_count))
+    Ok(ParsedDocxContent {
+        paragraphs,
+        table_count,
+        table_cells,
+        formula_count,
+        passthrough_node_count,
+    })
 }
 
 pub fn verify_no_dangling_rids(path: &Path) -> Result<(), IntegrityViolation> {
     let file = File::open(path).map_err(|e| IntegrityViolation::ParseError(e.to_string()))?;
     let mut archive =
         ZipArchive::new(file).map_err(|e| IntegrityViolation::ParseError(e.to_string()))?;
+
+    let mut existing_members = HashSet::new();
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            existing_members.insert(entry.name().to_string());
+        }
+    }
 
     let mut document_xml = String::new();
     archive
@@ -266,13 +326,28 @@ pub fn verify_no_dangling_rids(path: &Path) -> Result<(), IntegrityViolation> {
         .read_to_string(&mut rels_xml)
         .map_err(|e| IntegrityViolation::ParseError(e.to_string()))?;
 
-    let defined_rids = collect_defined_rids(&rels_xml)?;
+    let defined = collect_defined_rels(&rels_xml)?;
     let referenced_rids = collect_referenced_rids(&document_xml)?;
 
-    let mut dangling: Vec<String> = referenced_rids
-        .into_iter()
-        .filter(|rid| !defined_rids.contains(rid))
-        .collect();
+    let mut dangling: Vec<String> = Vec::new();
+    for rid in referenced_rids {
+        match defined.get(&rid) {
+            None => dangling.push(rid),
+            Some((target, is_external)) => {
+                if !is_external {
+                    let clean = target.trim_start_matches('/');
+                    let zip_member = if clean.starts_with("word/") {
+                        clean.to_string()
+                    } else {
+                        format!("word/{clean}")
+                    };
+                    if !existing_members.contains(&zip_member) {
+                        dangling.push(format!("{rid}->{zip_member}"));
+                    }
+                }
+            }
+        }
+    }
     dangling.sort();
 
     if !dangling.is_empty() {
@@ -283,17 +358,27 @@ pub fn verify_no_dangling_rids(path: &Path) -> Result<(), IntegrityViolation> {
     Ok(())
 }
 
-fn collect_defined_rids(rels_xml: &str) -> Result<HashSet<String>, IntegrityViolation> {
+fn collect_defined_rels(rels_xml: &str) -> Result<HashMap<String, (String, bool)>, IntegrityViolation> {
     let mut reader = Reader::from_str(rels_xml);
-    let mut ids = HashSet::new();
+    let mut map = HashMap::new();
     loop {
         match reader.read_event() {
             Ok(Event::Empty(e)) | Ok(Event::Start(e)) => {
                 if local_name(e.name().as_ref()) == b"Relationship" {
+                    let mut id = String::new();
+                    let mut target = String::new();
+                    let mut is_external = false;
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"Id" {
-                            ids.insert(String::from_utf8_lossy(&attr.value).into_owned());
+                        let val = String::from_utf8_lossy(&attr.value).into_owned();
+                        match attr.key.as_ref() {
+                            b"Id" => id = val,
+                            b"Target" => target = val,
+                            b"TargetMode" if val == "External" => is_external = true,
+                            _ => {}
                         }
+                    }
+                    if !id.is_empty() {
+                        map.insert(id, (target, is_external));
                     }
                 }
             }
@@ -302,7 +387,7 @@ fn collect_defined_rids(rels_xml: &str) -> Result<HashSet<String>, IntegrityViol
             _ => {}
         }
     }
-    Ok(ids)
+    Ok(map)
 }
 
 fn collect_referenced_rids(doc_xml: &str) -> Result<HashSet<String>, IntegrityViolation> {
