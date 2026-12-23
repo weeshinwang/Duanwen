@@ -1,0 +1,221 @@
+{
+  "schemaVersion": "1.1.0",
+  "presets": [
+    {
+      "profileId": "by-xz-41-a-2020",
+      "displayName": "公司内部报告 / 讲义（BY/XZ-41-A-2020）",
+      "page": {
+        "size": "A4",
+        "marginsCm": {
+          "top": 3.7,
+          "bottom": 3.5,
+          "left": 2.8,
+          "right": 2.6
+        },
+        "footerDistanceCm": 2.8,
+        "layoutGridMode": "fixedLineSpacing",
+        "lineSpacingPt": 28.0
+      },
+      "requiredFonts": [
+        "方正小标宋简体",
+        "仿宋_GB2312",
+        "楷体_GB2312",
+        "黑体",
+        "宋体"
+      ],
+      "latinFont": "Times New Roman",
+      "typography": {
+        "doc_type": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "left",
+          "firstLineIndentChars": 0
+        },
+        "main_title": {
+          "font": "方正小标宋简体",
+          "sizePt": 22,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "author_org": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "doc_date_header": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "body": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        },
+        "numbered_point": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        },
+        "dash_point": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        }
+      },
+      "headingStyles": {
+        "h1": {
+          "font": "黑体",
+          "sizePt": 16,
+          "bold": false,
+          "outlineLvl": 0,
+          "firstLineIndentChars": 2
+        },
+        "h2": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": true,
+          "outlineLvl": 1,
+          "firstLineIndentChars": 2
+        },
+        "h3": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": true,
+          "outlineLvl": 2,
+          "firstLineIndentChars": 2
+        },
+        "h4": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": true,
+          "outlineLvl": 3,
+          "firstLineIndentChars": 2
+        }
+      },
+      "headerBlockDefaultEnabled": false,
+      "footerBlockDefaultEnabled": false,
+      "landscapePageNumberMode": "standard_bottom_outer",
+      "pageNumber": {
+        "font": "宋体",
+        "sizePt": 14,
+        "format": "—{n}—",
+        "mirrorOddEvenOuter": true
+      }
+    },
+    {
+      "profileId": "gbt-9704-2012",
+      "displayName": "党政机关公文（GB/T 9704-2012）",
+      "page": {
+        "size": "A4",
+        "marginsCm": {
+          "top": 3.7,
+          "bottom": 3.5,
+          "left": 2.8,
+          "right": 2.6
+        },
+        "footerDistanceCm": 2.8,
+        "layoutGridMode": "strictDocGrid",
+        "linesPerPage": 22,
+        "charsPerLine": 28,
+        "lineSpacingPt": 28.95
+      },
+      "requiredFonts": [
+        "方正小标宋简体",
+        "仿宋_GB2312",
+        "楷体_GB2312",
+        "黑体",
+        "宋体"
+      ],
+      "latinFont": "Times New Roman",
+      "typography": {
+        "main_title": {
+          "font": "方正小标宋简体",
+          "sizePt": 22,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "addressee": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "left",
+          "firstLineIndentChars": 0
+        },
+        "body": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        },
+        "numbered_point": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        },
+        "dash_point": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        }
+      },
+      "headingStyles": {
+        "h1": {
+          "font": "黑体",
+          "sizePt": 16,
+          "bold": false,
+          "outlineLvl": 0,
+          "firstLineIndentChars": 2
+        },
+        "h2": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "outlineLvl": 1,
+          "firstLineIndentChars": 2
+        },
+        "h3": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": true,
+          "outlineLvl": 2,
+          "firstLineIndentChars": 2
+        },
+        "h4": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "outlineLvl": 3,
+          "firstLineIndentChars": 2
+        }
+      },
+      "headerBlockDefaultEnabled": true,
+      "footerBlockDefaultEnabled": true,
+      "landscapePageNumberMode": "gbt_rotated_90_margin",
+      "pageNumber": {
+        "font": "宋体",
+        "sizePt": 14,
+        "format": "— {n} —",
+        "mirrorOddEvenOuter": true
+      }
+    }
+  ]
+}
