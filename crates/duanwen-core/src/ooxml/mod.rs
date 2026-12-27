@@ -732,6 +732,7 @@ fn write_text_paragraph(
             .map_err(|e| ExportError::Xml(e.to_string()))?;
     } else if matches!(tb.role, BlockRole::SignatureOrg | BlockRole::SignatureDate) {
         let mut ind = BytesStart::new("w:ind");
+        ind.push_attribute(("w:right", "1280"));
         ind.push_attribute(("w:rightChars", "400"));
         writer
             .write_event(Event::Empty(ind))

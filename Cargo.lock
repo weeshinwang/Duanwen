@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "duanwen-core"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "calamine",
  "hex",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "duanwen-daemon"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "duanwen-core",
  "serde",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "duanwen-win-worker"
-version = "0.1.0"
+version = "1.0.1"
 dependencies = [
  "duanwen-core",
  "serde",

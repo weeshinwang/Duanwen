@@ -7,12 +7,23 @@ const duanwenApi = {
     ipcRenderer.invoke('duanwen:install-user-fonts', profileId),
   listProfiles: () => ipcRenderer.invoke('duanwen:list-profiles'),
   importProfile: () => ipcRenderer.invoke('duanwen:import-profile'),
-  ingestText: (text: string, allowStripLeadingLayoutIndent = true) =>
-    ipcRenderer.invoke('duanwen:ingest-text', text, allowStripLeadingLayoutIndent),
-  ingestFile: (filePath: string, allowStripLeadingLayoutIndent = true) =>
-    ipcRenderer.invoke('duanwen:ingest-file', filePath, allowStripLeadingLayoutIndent),
-  ingestTxtFile: (filePath: string, allowStripLeadingLayoutIndent = true) =>
-    ipcRenderer.invoke('duanwen:ingest-txt-file', filePath, allowStripLeadingLayoutIndent),
+  ingestText: (text: string, allowStripLeadingLayoutIndent = true, profileId?: string) =>
+    ipcRenderer.invoke('duanwen:ingest-text', text, allowStripLeadingLayoutIndent, profileId),
+  ingestFile: (
+    filePath: string,
+    allowStripLeadingLayoutIndent = true,
+    comEnginePriority?: string,
+    profileId?: string,
+  ) =>
+    ipcRenderer.invoke(
+      'duanwen:ingest-file',
+      filePath,
+      allowStripLeadingLayoutIndent,
+      comEnginePriority,
+      profileId,
+    ),
+  ingestTxtFile: (filePath: string, allowStripLeadingLayoutIndent = true, profileId?: string) =>
+    ipcRenderer.invoke('duanwen:ingest-txt-file', filePath, allowStripLeadingLayoutIndent, profileId),
   pickSourceFile: () => ipcRenderer.invoke('duanwen:pick-source-file'),
   pickTxtFile: () => ipcRenderer.invoke('duanwen:pick-txt-file'),
   applyReviewFix: (ir: unknown, fixId: string, action: 'accept' | 'ignore') =>

@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub const DEFAULT_PROFILE_ID: &str = "by-xz-41-a-2020";
+pub const DEFAULT_PROFILE_ID: &str = "gbt-9704-2012";
 
 #[derive(Debug, Error)]
 pub enum IngestError {

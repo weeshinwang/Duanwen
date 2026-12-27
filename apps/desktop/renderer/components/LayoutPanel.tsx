@@ -1,10 +1,8 @@
 import React, { useState } from 'react';
 import type {
-  EnvInspectResult,
   FooterStampBlock,
   HeaderBlock,
   HeaderTemplate,
-  OfficialDocumentIR,
   ProfileSummary,
 } from '../types';
 
@@ -28,17 +26,13 @@ function persistTemplates(list: HeaderTemplate[]): void {
 }
 
 interface LayoutPanelProps {
-  ir: OfficialDocumentIR | null;
+  hasDocument: boolean;
+  profileId: string;
   profiles: ProfileSummary[];
-  envInfo: EnvInspectResult | null;
-  comEnginePriority: 'wps_first' | 'office_first';
+  headerBlock: HeaderBlock;
+  footerBlock: FooterStampBlock | undefined;
   activeBlockId: string | null;
   onChangeProfile: (profileId: string) => void;
-  onImportProfile: () => void;
-  onChangeComEngine: (priority: 'wps_first' | 'office_first') => void;
-  onInspectEnv: () => void;
-  onInstallUserFonts: () => void;
-  onToggleNativeNumbering: (enabled: boolean) => void;
   onUpdateHeader: (header: HeaderBlock) => void;
   onToggleFooterStamp: (enabled: boolean) => void;
   onUpdateFooterStamp: (patch: Partial<FooterStampBlock>) => void;
@@ -46,17 +40,13 @@ interface LayoutPanelProps {
 }
 
 export function LayoutPanel({
-  ir,
+  hasDocument,
+  profileId,
   profiles,
-  envInfo,
-  comEnginePriority,
+  headerBlock,
+  footerBlock,
   activeBlockId,
   onChangeProfile,
-  onImportProfile,
-  onChangeComEngine,
-  onInspectEnv,
-  onInstallUserFonts,
-  onToggleNativeNumbering,
   onUpdateHeader,
   onToggleFooterStamp,
   onUpdateFooterStamp,
@@ -65,19 +55,7 @@ export function LayoutPanel({
   const [templates, setTemplates] = useState<HeaderTemplate[]>(() => loadSavedTemplates());
   const [templateName, setTemplateName] = useState('');
 
-  if (!ir) {
-    return (
-      <div className="py-10 text-center text-xs text-[#64748B]">
-        导入文档后可在此切换规范预设、红头版头与版记位置
-      </div>
-    );
-  }
-
-  const header: HeaderBlock = ir.headerBlock ?? { enabled: false };
-  const footerBlock = ir.bodyBlocks.find(
-    (b): b is FooterStampBlock => b.kind === 'footer_stamp',
-  );
-  const nativeNumbering = ir.exportOptions?.emitNativeNumbering ?? false;
+  const header: HeaderBlock = headerBlock ?? { enabled: false };
 
   function handleSaveTemplate() {
     const name = templateName.trim() || header.issuingOrgBanner?.trim() || '常用红头模板';
@@ -99,17 +77,13 @@ export function LayoutPanel({
       <section className="space-y-2 border-b border-[#CBD5E1] pb-3">
         <div className="flex items-center justify-between">
           <h3 className="font-semibold text-[#1E293B]">规范预设</h3>
-          <button
-            type="button"
-            onClick={onImportProfile}
-            className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] text-[#334155] hover:border-[#1E293B]"
-          >
-            导入规范
-          </button>
+          {!hasDocument && (
+            <span className="text-[11px] text-[#64748B]">新建文档时自动应用</span>
+          )}
         </div>
         <select
           aria-label="规范预设"
-          value={ir.profileId}
+          value={profileId}
           onChange={(e) => onChangeProfile(e.target.value)}
           className="w-full rounded border border-[#CBD5E1] bg-[#FAF9F6] px-2.5 py-1.5 text-xs text-[#1E293B]"
         >
@@ -119,72 +93,9 @@ export function LayoutPanel({
             </option>
           ))}
         </select>
-        <label className="flex items-center gap-2 text-[#334155]">
-          <input
-            type="checkbox"
-            checked={nativeNumbering}
-            onChange={(e) => onToggleNativeNumbering(e.target.checked)}
-          />
-          <span>导出使用 Word 自动编号</span>
-        </label>
-        <div className="space-y-1.5 rounded border border-[#CBD5E1] bg-[#FAF9F6] p-2">
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-[#1E293B]">本机字库与办公组件</span>
-            <div className="flex gap-1">
-              <button
-                type="button"
-                onClick={onInspectEnv}
-                className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[11px] hover:border-[#1E293B]"
-              >
-                复检
-              </button>
-              <button
-                type="button"
-                onClick={onInstallUserFonts}
-                className="rounded bg-[#1E293B] px-1.5 py-0.5 text-[11px] text-white hover:bg-[#334155]"
-              >
-                安装字体目录
-              </button>
-            </div>
-          </div>
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <span className="text-[#334155]">分页/转图引擎</span>
-            <select
-              aria-label="办公套件优先级"
-              value={comEnginePriority}
-              onChange={(e) =>
-                onChangeComEngine(e.target.value as 'wps_first' | 'office_first')
-              }
-              className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[11px]"
-            >
-              <option value="wps_first">WPS 优先</option>
-              <option value="office_first">MS Office 优先</option>
-            </select>
-          </div>
-          {envInfo && (
-            <div data-testid="env-font-summary" className="space-y-0.5 pt-1 text-[11px]">
-              <div
-                className={
-                  envInfo.allRequiredFontsInstalled ? 'text-[#1E293B]' : 'font-medium text-[#B91C1C]'
-                }
-              >
-                {envInfo.allRequiredFontsInstalled
-                  ? '所需国标字体已齐全'
-                  : `缺少国标字体：${envInfo.fonts
-                      .filter((f) => !f.installed)
-                      .map((f) => f.familyName)
-                      .join('、')}`}
-              </div>
-              {envInfo.fonts
-                .filter((f) => f.substitutedWarning)
-                .map((f) => (
-                  <div key={f.familyName} className="text-[#B91C1C]">
-                    {f.substitutedWarning}
-                  </div>
-                ))}
-            </div>
-          )}
-        </div>
+        <p className="text-[11px] leading-5 text-[#64748B]">
+          如需导入自定义规范或查装国标字体，请点击右上角「设置」。
+        </p>
       </section>
 
       <section className="space-y-2 border-b border-[#CBD5E1] pb-3">
@@ -273,20 +184,20 @@ export function LayoutPanel({
                 className="rounded border border-[#CBD5E1] bg-[#FAF9F6] px-2 py-1"
               />
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex gap-1.5 pt-1">
               <input
-                aria-label="模板名称"
+                aria-label="红头模板名称"
                 value={templateName}
                 onChange={(e) => setTemplateName(e.target.value)}
-                placeholder="保存为常用红头模板…"
+                placeholder="模板名称（如 集团红头）"
                 className="min-w-0 flex-1 rounded border border-[#CBD5E1] bg-white px-2 py-1"
               />
               <button
                 type="button"
                 onClick={handleSaveTemplate}
-                className="rounded bg-[#1E293B] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#334155]"
+                className="shrink-0 rounded bg-[#1E293B] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#334155]"
               >
-                存模板
+                存为模板
               </button>
             </div>
           </div>
@@ -295,7 +206,7 @@ export function LayoutPanel({
 
       <section className="space-y-2">
         <label className="flex items-center justify-between font-semibold text-[#1E293B]">
-          <span>可移动版记</span>
+          <span>版记（可自由移动位置）</span>
           <input
             type="checkbox"
             aria-label="启用版记"
@@ -335,39 +246,41 @@ export function LayoutPanel({
                   onUpdateFooterStamp({ insertSectionBreakAfter: e.target.checked })
                 }
               />
-              <span>位于文中时自动后接下一页分节</span>
+              <span>位于文中时自动插入下一页分节符</span>
             </label>
-            <div className="grid grid-cols-2 gap-1.5 pt-1">
-              <button
-                type="button"
-                onClick={() => onMoveFooterStamp('up')}
-                className="rounded border border-[#CBD5E1] bg-white py-1 text-[11px] hover:bg-[#FAF9F6]"
-              >
-                上移版记
-              </button>
-              <button
-                type="button"
-                onClick={() => onMoveFooterStamp('down')}
-                className="rounded border border-[#CBD5E1] bg-white py-1 text-[11px] hover:bg-[#FAF9F6]"
-              >
-                下移版记
-              </button>
-              <button
-                type="button"
-                disabled={!activeBlockId}
-                onClick={() => onMoveFooterStamp('after_active')}
-                className="rounded border border-[#CBD5E1] bg-white py-1 text-[11px] hover:bg-[#FAF9F6] disabled:opacity-40"
-              >
-                移至选中段后
-              </button>
-              <button
-                type="button"
-                onClick={() => onMoveFooterStamp('end')}
-                className="rounded border border-[#CBD5E1] bg-white py-1 text-[11px] hover:bg-[#FAF9F6]"
-              >
-                移至文末
-              </button>
-            </div>
+            {hasDocument && (
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onMoveFooterStamp('up')}
+                  className="rounded border border-[#CBD5E1] bg-white py-1 text-[11px] hover:border-[#1E293B]"
+                >
+                  上移一段
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onMoveFooterStamp('down')}
+                  className="rounded border border-[#CBD5E1] bg-white py-1 text-[11px] hover:border-[#1E293B]"
+                >
+                  下移一段
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeBlockId}
+                  onClick={() => onMoveFooterStamp('after_active')}
+                  className="rounded border border-[#CBD5E1] bg-white py-1 text-[11px] hover:border-[#1E293B] disabled:opacity-40"
+                >
+                  移至选中段后
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onMoveFooterStamp('end')}
+                  className="rounded border border-[#CBD5E1] bg-white py-1 text-[11px] hover:border-[#1E293B]"
+                >
+                  移至文末
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>

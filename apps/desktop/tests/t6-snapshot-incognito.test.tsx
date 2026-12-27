@@ -66,18 +66,21 @@ describe('T6 工程快照往返、崩溃草稿恢复与无痕模式', () => {
 
     await user.click(screen.getByRole('button', { name: '恢复上次草稿' }));
     await waitFor(() => {
-      expect(screen.getByText('上次未完成草稿标题')).toBeInTheDocument();
+      expect(screen.getByTestId('block-main_title')).toHaveTextContent('上次未完成草稿标题');
     });
 
-    await user.click(screen.getByRole('button', { name: '保存项目' }));
+    await user.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => {
       expect(mockApi.saveProject).toHaveBeenCalledTimes(1);
     });
 
+    await user.click(screen.getByRole('button', { name: '设置' }));
     await user.click(screen.getByLabelText('无痕模式'));
     await waitFor(() => {
       expect(mockApi.setIncognito).toHaveBeenCalledWith(true);
     });
+    await user.click(screen.getByRole('button', { name: '完成' }));
+    expect(screen.getByTestId('incognito-indicator')).toHaveTextContent('无痕');
 
     // Zero raw extension leakage in UI
     expect(document.body.textContent ?? '').not.toContain('.gdoc');

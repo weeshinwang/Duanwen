@@ -8,9 +8,6 @@ interface AttachmentsPanelProps {
   onUpdateAttachment: (id: string, patch: Partial<AttachmentItem>) => void;
   onMoveAttachment: (id: string, dir: 'up' | 'down') => void;
   onRemoveAttachment: (id: string) => void;
-  onChangePackageMode: (
-    mode: 'merged_single_doc' | 'main_doc_plus_renamed_folder' | 'main_doc_plus_zip',
-  ) => void;
 }
 
 export function AttachmentsPanel({
@@ -20,53 +17,26 @@ export function AttachmentsPanel({
   onUpdateAttachment,
   onMoveAttachment,
   onRemoveAttachment,
-  onChangePackageMode,
 }: AttachmentsPanelProps) {
   if (!ir) {
     return (
       <div className="flex flex-1 items-center justify-center text-center text-xs text-[#64748B]">
-        请先导入或粘贴公文正文，再管理随文附件与交付打包方式
+        请先新建或打开公文，再管理随文附件
       </div>
     );
   }
 
   const attachments = ir.attachments ?? [];
-  const packageMode =
-    (ir.exportOptions?.packageMode as
-      | 'merged_single_doc'
-      | 'main_doc_plus_renamed_folder'
-      | 'main_doc_plus_zip') ?? 'merged_single_doc';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-xs">
-      <section className="rounded border border-[#CBD5E1] bg-[#FAF9F6] p-3">
-        <div className="mb-2 font-semibold text-[#1E293B]">交付打包方式</div>
-        <select
-          aria-label="交付打包方式"
-          value={packageMode}
-          onChange={(e) =>
-            onChangePackageMode(
-              e.target.value as
-                | 'merged_single_doc'
-                | 'main_doc_plus_renamed_folder'
-                | 'main_doc_plus_zip',
-            )
-          }
-          className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs text-[#1E293B]"
-        >
-          <option value="merged_single_doc">合并单文档（正文 + 分节附件）</option>
-          <option value="main_doc_plus_renamed_folder">正文 + 同级规范命名附件目录</option>
-          <option value="main_doc_plus_zip">正文 + 规范交付压缩包</option>
-        </select>
-      </section>
-
       <div className="flex items-center justify-between">
         <span className="font-semibold text-[#1E293B]">附件清单（{attachments.length}）</span>
         <button
           type="button"
           disabled={disabled}
           onClick={onAddAttachment}
-          className="min-w-[84px] rounded bg-[#1E293B] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#334155] disabled:opacity-50"
+          className="min-w-[80px] rounded bg-[#1E293B] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#334155] disabled:opacity-50"
         >
           添加附件
         </button>
@@ -74,7 +44,7 @@ export function AttachmentsPanel({
 
       {attachments.length === 0 ? (
         <div className="rounded border border-dashed border-[#CBD5E1] bg-[#FAF9F6] p-4 text-center text-[11px] text-[#64748B]">
-          暂无随文附件。添加表格或图片后，将自动与正文「附件说明」同步编号。
+          暂无随文附件。添加表格或图片后，将自动与正文「附件说明」同步编号，打包方式可在「导出」时选择。
         </div>
       ) : (
         <div className="space-y-2.5">

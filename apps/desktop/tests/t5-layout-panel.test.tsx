@@ -76,43 +76,42 @@ describe('T5 版式栏：双规范预设切换、红头版头模板与可移动�
     window.duanwenApi = mockApi;
   });
 
-  it('切换 GB/T 9704-2012 预设、启用并保存红头模板、插入并将版记移至文档中部衔接分节符', async () => {
+  it('启动即展示唯一内置国标预设，并支持红头模板与可移动版记带入新建文档及导出', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
-    await waitFor(() => {
-      expect(screen.getByText('关于印发安全细则的通知')).toBeInTheDocument();
-    });
+    // 启动时左侧「版式」栏即已展示唯一内置规范（无需先导入文档）
+    const profileSelect = screen.getByLabelText('规范预设') as HTMLSelectElement;
+    expect(profileSelect.options.length).toBe(1);
+    expect(profileSelect.value).toBe('gbt-9704-2012');
 
-    // Unenabled header must NOT render red-head preview
-    expect(screen.queryByTestId('red-head-preview')).not.toBeInTheDocument();
-
-    // Switch to 「版式」 tab
-    await user.click(screen.getByRole('tab', { name: '版式' }));
-    await user.selectOptions(screen.getByLabelText('规范预设'), 'gbt-9704-2012');
-
-    // Enable red-head header and save as reusable template
+    // 先启用红头并存为可复用模板，打开文档后应立即带入生效
     await user.click(screen.getByLabelText('启用红头版头'));
     await user.type(screen.getByLabelText('发文机关标志'), '端文集团文件');
     await user.type(screen.getByLabelText('发文字号'), '端文发〔2026〕1号');
-    await user.click(screen.getByRole('button', { name: '存模板' }));
-
-    expect(screen.getByTestId('red-head-preview')).toHaveTextContent('端文集团文件');
+    await user.click(screen.getByRole('button', { name: '存为模板' }));
     expect(screen.getByRole('button', { name: '复用：端文集团文件' })).toBeInTheDocument();
 
-    // Enable movable footer stamp and move it up (before attached regulation blk_0003)
+    await user.click(screen.getByRole('button', { name: '打开' }));
+    await waitFor(() => {
+      expect(screen.getAllByText('关于印发安全细则的通知').length).toBeGreaterThan(0);
+    });
+    expect(screen.getByTestId('red-head-preview')).toHaveTextContent('端文集团文件');
+
+    // 切到「版式」栏启用可移动版记并上移至所附细则前
+    await user.click(screen.getByRole('tab', { name: '版式' }));
     await user.click(screen.getByLabelText('启用版记'));
     await user.type(screen.getByLabelText('印发机关'), '综合管理部');
-    await user.click(screen.getByRole('button', { name: '上移版记' }));
+    await user.click(screen.getByRole('button', { name: '上移一段' }));
 
     expect(screen.getByTestId('block-footer-stamp')).toBeInTheDocument();
     expect(screen.getByTestId('footer-section-break-hint')).toHaveTextContent(
       '下一页分节 · 所附文件另起一页',
     );
 
-    // Export sends GB/T 9704-2012 profile, enabled headerBlock, and mid-document footer_stamp
-    await user.click(screen.getByRole('button', { name: '导出 Word 文档' }));
+    // 通过统一「导出」弹窗导出
+    await user.click(screen.getByRole('button', { name: '导出' }));
+    await user.click(screen.getByRole('button', { name: '选择位置并导出' }));
     await waitFor(() => {
       expect(mockApi.exportDocx).toHaveBeenCalled();
     });

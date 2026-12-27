@@ -118,7 +118,7 @@ fn txt_ingest_to_docx_export_applies_by_xz_41_a_2020_and_passes_stage_6_5_guard(
             "params": {
                 "sourceType": "txt",
                 "filePath": src_txt.to_string_lossy(),
-                "profileId": "by-xz-41-a-2020",
+                "profileId": "gbt-9704-2012",
                 "allowStripLeadingLayoutIndent": true
             }
         })],
@@ -127,7 +127,7 @@ fn txt_ingest_to_docx_export_applies_by_xz_41_a_2020_and_passes_stage_6_5_guard(
     assert!(ingest_res[0].error.is_none());
     let ir = ingest_res[0].result.as_ref().unwrap()["ir"].clone();
     assert_eq!(ir["schemaVersion"], "1.2.0");
-    assert_eq!(ir["profileId"], "by-xz-41-a-2020");
+    assert_eq!(ir["profileId"], "gbt-9704-2012");
     assert_eq!(ir["integrityPolicy"]["strictNoContentMutation"], true);
     assert_eq!(ir["integrityPolicy"]["autoApplyReviewFixes"], false);
 
@@ -174,13 +174,13 @@ fn txt_ingest_to_docx_export_applies_by_xz_41_a_2020_and_passes_stage_6_5_guard(
         .read_to_string(&mut doc_xml)
         .unwrap();
 
-    // BY/XZ-41-A-2020 margins (3.7cm=2098, 3.5cm=1984, 2.8cm=1587, 2.6cm=1474)
+    // GB/T 9704-2012 margins (3.7cm=2098, 3.5cm=1984, 2.8cm=1587, 2.6cm=1474)
     assert!(doc_xml.contains(r#"w:top="2098""#));
     assert!(doc_xml.contains(r#"w:bottom="1984""#));
     assert!(doc_xml.contains(r#"w:left="1587""#));
     assert!(doc_xml.contains(r#"w:right="1474""#));
-    // 28pt exact line spacing (560 twips)
-    assert!(doc_xml.contains(r#"w:line="560" w:lineRule="exact""#));
+    // 28.95pt exact line spacing (579 twips)
+    assert!(doc_xml.contains(r#"w:line="579" w:lineRule="exact""#));
     // CJK + Times New Roman font slots & outline levels
     assert!(doc_xml.contains(r#"w:ascii="Times New Roman""#));
     assert!(doc_xml.contains(r#"w:eastAsia="方正小标宋简体""#));

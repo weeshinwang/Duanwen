@@ -72,7 +72,7 @@ describe('T4 右纸精校交互：纸外分组胶囊、快捷键、Undo/Redo 与
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+    await user.click(screen.getByRole('button', { name: '打开' }));
     await waitFor(() => {
       expect(screen.getByTestId('role-capsule-blk_0002')).toBeInTheDocument();
     });
@@ -109,7 +109,7 @@ describe('T4 右纸精校交互：纸外分组胶囊、快捷键、Undo/Redo 与
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+    await user.click(screen.getByRole('button', { name: '打开' }));
     await waitFor(() => {
       expect(screen.getByTestId('role-capsule-blk_0002')).toBeInTheDocument();
     });
@@ -121,18 +121,51 @@ describe('T4 右纸精校交互：纸外分组胶囊、快捷键、Undo/Redo 与
 
     // Ctrl+Enter explicitly splits blk_0002 at '。' -> increments userExplicitEditsCount
     fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
-    expect(screen.getByText('一、总体要求。')).toBeInTheDocument();
+    expect(screen.getAllByText('一、总体要求。').length).toBeGreaterThan(0);
     expect(screen.getByText('各班组需严格落实巡检规范。')).toBeInTheDocument();
 
     // Undo restores unsplit paragraph; Redo restores split
     await user.click(screen.getByRole('button', { name: '撤销' }));
-    expect(screen.getByText('一、总体要求。各班组需严格落实巡检规范。')).toBeInTheDocument();
+    expect(screen.getAllByText('一、总体要求。各班组需严格落实巡检规范。').length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole('button', { name: '重做' }));
-    expect(screen.getByText('一、总体要求。')).toBeInTheDocument();
+    expect(screen.getAllByText('一、总体要求。').length).toBeGreaterThan(0);
 
     // Export passes the exact IR with userExplicitEditsCount === 1
-    await user.click(screen.getByRole('button', { name: '导出 Word 文档' }));
+    await user.click(screen.getByRole('button', { name: '导出' }));
+    await user.click(screen.getByRole('button', { name: '选择位置并导出' }));
+    await waitFor(() => {
+      expect(mockApi.exportDocx).toHaveBeenCalled();
+    });
+    const exportedIr = (mockApi.exportDocx as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(exportedIr.userExplicitEditsCount).toBe(1);
+  });
+
+  it('双击右纸段落支持原地编辑文字，Enter 确认并递增 userExplicitEditsCount，Esc 取消零改动', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: '打开' }));
+    await waitFor(() => {
+      expect(screen.getByText('补充说明文字。')).toBeInTheDocument();
+    });
+
+    // Double-click and cancel with Escape -> unchanged
+    await user.dblClick(screen.getByText('补充说明文字。'));
+    const editor1 = screen.getByTestId('inline-block-editor');
+    await user.type(editor1, '误输入');
+    fireEvent.keyDown(editor1, { key: 'Escape' });
+    expect(screen.getByText('补充说明文字。')).toBeInTheDocument();
+
+    // Double-click and commit with Enter -> updated & undoable
+    await user.dblClick(screen.getByText('补充说明文字。'));
+    const editor2 = screen.getByTestId('inline-block-editor');
+    await user.clear(editor2);
+    await user.type(editor2, '修订后的补充说明。{Enter}');
+    expect(screen.getByText('修订后的补充说明。')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '导出' }));
+    await user.click(screen.getByRole('button', { name: '选择位置并导出' }));
     await waitFor(() => {
       expect(mockApi.exportDocx).toHaveBeenCalled();
     });
@@ -152,7 +185,7 @@ describe('T4 右纸精校交互：纸外分组胶囊、快捷键、Undo/Redo 与
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+    await user.click(screen.getByRole('button', { name: '打开' }));
     await waitFor(() => {
       expect(screen.getByTestId('a4-paper')).toBeInTheDocument();
     });
@@ -163,7 +196,8 @@ describe('T4 右纸精校交互：纸外分组胶囊、快捷键、Undo/Redo 与
     expect(bodyText).not.toContain('置信度');
     expect(bodyText).not.toContain('透传');
 
-    await user.click(screen.getByRole('button', { name: '导出 Word 文档' }));
+    await user.click(screen.getByRole('button', { name: '导出' }));
+    await user.click(screen.getByRole('button', { name: '选择位置并导出' }));
     const overlay = screen.getByRole('status');
     expect(overlay).toHaveTextContent('正在排版并校验内容完整性…');
     expect(overlay.className).toContain('inset-0');

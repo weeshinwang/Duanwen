@@ -214,6 +214,8 @@ fn full_v1_release_e2e_gbt_mid_footer_landscape_90_gdoc_roundtrip_and_fail_close
     assert!(doc_xml.contains(r#"w:type="linesAndChars""#));
     assert!(doc_xml.contains(r#"w:type w:val="nextPage""#));
     assert!(doc_xml.contains(r#"w:orient="landscape""#));
+    assert!(doc_xml.contains(r#"<w:jc w:val="right"/>"#));
+    assert!(doc_xml.contains(r#"w:right="1280" w:rightChars="400""#));
     assert!(zip.by_name("word/footer_land_odd.xml").is_ok());
 
     // 5. 阶段 6.5 Fail-Closed 红线：静默篡改正文时阻断落盘且绝不覆盖已有成品
@@ -279,7 +281,8 @@ fn real_daemon_binary_host_env_inspect_and_profile_list_smoke() {
 
     let r1: Value = serde_json::from_str(&line1).unwrap();
     let r2: Value = serde_json::from_str(&line2).unwrap();
-    assert_eq!(r1["result"]["presets"].as_array().unwrap().len(), 2);
+    assert_eq!(r1["result"]["presets"].as_array().unwrap().len(), 1);
+    assert_eq!(r1["result"]["presets"][0]["profileId"], "gbt-9704-2012");
     assert!(r2["error"].is_null(), "env.inspect error: {r2}");
     assert!(r2["result"]["fonts"].is_array());
 }

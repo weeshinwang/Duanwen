@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, session } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,13 +62,15 @@ function registerIpcHandlers(): void {
     });
   });
 
-  ipcMain.handle('duanwen:ingest-text', (_event, text: string, allowStripLeadingLayoutIndent = true) =>
-    daemon.call('doc.ingest', {
-      sourceType: 'clipboard',
-      text,
-      profileId: 'by-xz-41-a-2020',
-      allowStripLeadingLayoutIndent,
-    }),
+  ipcMain.handle(
+    'duanwen:ingest-text',
+    (_event, text: string, allowStripLeadingLayoutIndent = true, profileId = 'gbt-9704-2012') =>
+      daemon.call('doc.ingest', {
+        sourceType: 'clipboard',
+        text,
+        profileId,
+        allowStripLeadingLayoutIndent,
+      }),
   );
 
   ipcMain.handle(
@@ -78,14 +80,21 @@ function registerIpcHandlers(): void {
       filePath: string,
       allowStripLeadingLayoutIndent = true,
       comEnginePriority = 'wps_first',
+      profileId = 'gbt-9704-2012',
     ) => {
       const ext = path.extname(filePath).toLowerCase();
+      if (ext === '.gdoc') {
+        return daemon.call('doc.open_snapshot', {
+          filePath,
+          sessionDir: path.join(currentSessionDir, crypto.randomUUID()),
+        });
+      }
       const sourceType =
         ext === '.docx' ? 'docx' : ext === '.doc' ? 'doc' : ext === '.md' ? 'md' : 'txt';
       return daemon.call('doc.ingest', {
         sourceType,
         filePath,
-        profileId: 'by-xz-41-a-2020',
+        profileId,
         sessionDir: path.join(currentSessionDir, crypto.randomUUID()),
         allowStripLeadingLayoutIndent,
         comEnginePriority,
@@ -95,23 +104,24 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'duanwen:ingest-txt-file',
-    (_event, filePath: string, allowStripLeadingLayoutIndent = true) =>
+    (_event, filePath: string, allowStripLeadingLayoutIndent = true, profileId = 'gbt-9704-2012') =>
       daemon.call('doc.ingest', {
         sourceType: 'txt',
         filePath,
-        profileId: 'by-xz-41-a-2020',
+        profileId,
         allowStripLeadingLayoutIndent,
       }),
   );
 
   ipcMain.handle('duanwen:pick-source-file', async () => {
     const res = await dialog.showOpenDialog({
-      title: '选择待排版文档',
+      title: '打开文档或端文项目',
       properties: ['openFile'],
       filters: [
-        { name: '支持的公文源文件', extensions: ['docx', 'doc', 'md', 'txt'] },
+        { name: '全部支持格式（公文 / 项目）', extensions: ['docx', 'doc', 'md', 'txt', 'gdoc'] },
         { name: 'Word 文档', extensions: ['docx', 'doc'] },
         { name: 'Markdown / 纯文本', extensions: ['md', 'txt'] },
+        { name: '端文项目文件', extensions: ['gdoc'] },
       ],
     });
     if (res.canceled || res.filePaths.length === 0) {
@@ -329,6 +339,7 @@ function createMainWindow(): BrowserWindow {
     title: '端文（Duanwen）',
     backgroundColor: '#FAF9F6',
     icon: iconPath,
+    autoHideMenuBar: true,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -337,6 +348,7 @@ function createMainWindow(): BrowserWindow {
       sandbox: true,
     },
   });
+  win.removeMenu();
 
   win.once('ready-to-show', () => {
     if (splash && !splash.isDestroyed()) {
@@ -355,6 +367,7 @@ function createMainWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
   cleanupOrphanSessions(sessionsRoot, currentSessionId);
   fs.mkdirSync(currentSessionDir, { recursive: true });
   registerSecurityHandlers();

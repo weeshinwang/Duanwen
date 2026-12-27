@@ -1,0 +1,396 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { paperClassForRole } from '../roles';
+import type {
+  BlockRole,
+  BodyBlock,
+  InlineSpan,
+  OfficialDocumentIR,
+  PreviewPagesResult,
+  TextBlock,
+} from '../types';
+import { RoleCapsule } from './RoleCapsule';
+
+function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNode {
+  if (!spans || spans.length === 0) {
+    return content;
+  }
+  const chars = Array.from(content);
+  const points = new Set<number>([0, chars.length]);
+  for (const sp of spans) {
+    const s = Math.max(0, Math.min(chars.length, sp.start));
+    const e = Math.max(0, Math.min(chars.length, sp.end));
+    if (s < e) {
+      points.add(s);
+      points.add(e);
+    }
+  }
+  const sorted = Array.from(points).sort((a, b) => a - b);
+  const nodes: React.ReactNode[] = [];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const s = sorted[i];
+    const e = sorted[i + 1];
+    const slice = chars.slice(s, e).join('');
+    let bold = false;
+    let sup = false;
+    let sub = false;
+    for (const sp of spans) {
+      if (sp.start <= s && e <= sp.end) {
+        if (sp.kind === 'leadBold' || sp.kind === 'inlineBold') bold = true;
+        if (sp.kind === 'sup') sup = true;
+        if (sp.kind === 'sub') sub = true;
+      }
+    }
+    let node: React.ReactNode = slice;
+    if (bold) node = <strong className="font-bold">{node}</strong>;
+    if (sup) node = <sup>{node}</sup>;
+    if (sub) node = <sub>{node}</sub>;
+    nodes.push(<React.Fragment key={`${s}-${e}`}>{node}</React.Fragment>);
+  }
+  return nodes;
+}
+
+interface PaperCanvasProps {
+  ir: OfficialDocumentIR | null;
+  blocks: BodyBlock[];
+  activeBlockId: string | null;
+  draftText: string;
+  busy: boolean;
+  viewMode: 'flow' | 'paginated';
+  previewMeta: PreviewPagesResult | null;
+  onChangeDraftText: (text: string) => void;
+  onIngestText: () => void;
+  onOpenFile: () => void;
+  onSelectBlock: (blockId: string) => void;
+  onRoleChange: (blockId: string, role: BlockRole) => void;
+  onEditBlockContent: (blockId: string, nextContent: string) => void;
+  onMoveFooterStamp: (direction: 'up' | 'down') => void;
+}
+
+export function PaperCanvas({
+  ir,
+  blocks,
+  activeBlockId,
+  draftText,
+  busy,
+  viewMode,
+  previewMeta,
+  onChangeDraftText,
+  onIngestText,
+  onOpenFile,
+  onSelectBlock,
+  onRoleChange,
+  onEditBlockContent,
+  onMoveFooterStamp,
+}: PaperCanvasProps) {
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState('');
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (editingBlockId && editorRef.current) {
+      const el = editorRef.current;
+      el.focus();
+      el.style.height = 'auto';
+      el.style.height = `${el.scrollHeight}px`;
+    }
+  }, [editingBlockId]);
+
+  function startInlineEdit(block: TextBlock) {
+    onSelectBlock(block.id);
+    setEditingBlockId(block.id);
+    setEditingValue(block.content);
+  }
+
+  function commitInlineEdit() {
+    if (!editingBlockId) return;
+    const cleaned = editingValue.replace(/\r?\n/g, '');
+    const id = editingBlockId;
+    setEditingBlockId(null);
+    onEditBlockContent(id, cleaned);
+  }
+
+  function cancelInlineEdit() {
+    setEditingBlockId(null);
+  }
+
+  function renderBlock(block: BodyBlock, idx: number) {
+    const isActive = block.id === activeBlockId;
+    const activeRing = isActive ? 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30' : '';
+    const nextBlock = blocks[idx + 1];
+    const nextRole = nextBlock?.kind === 'text' ? nextBlock.role : undefined;
+
+    switch (block.kind) {
+      case 'text': {
+        const isEditing = editingBlockId === block.id;
+        const hasTrackChange = (block.diagnostics ?? []).some(
+          (d) => d.code === 'UNACCEPTED_TRACK_CHANGES',
+        );
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid={`block-${block.role}`}
+            onClick={() => onSelectBlock(block.id)}
+            onDoubleClick={() => startInlineEdit(block)}
+            className={`group relative cursor-pointer px-1 py-0.5 ${activeRing}`}
+          >
+            <RoleCapsule
+              blockId={block.id}
+              role={block.role}
+              isActive={isActive}
+              onSelectRole={(nextRoleVal) => onRoleChange(block.id, nextRoleVal)}
+            />
+            {isEditing ? (
+              <div className="relative">
+                <textarea
+                  ref={editorRef}
+                  aria-label="编辑段落文字"
+                  data-testid="inline-block-editor"
+                  rows={1}
+                  value={editingValue}
+                  onChange={(e) => {
+                    setEditingValue(e.target.value);
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${e.target.scrollHeight}px`;
+                  }}
+                  onBlur={commitInlineEdit}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      commitInlineEdit();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelInlineEdit();
+                    }
+                  }}
+                  className={`w-full resize-none overflow-hidden rounded border border-[#B91C1C] bg-[#FAF9F6] px-1 text-[#1E293B] focus:outline-none ${paperClassForRole(block.role, nextRole)}`}
+                />
+                <div className="mt-0.5 text-right text-[11px] text-[#64748B]">
+                  按 Enter 保存修改 · Esc 取消
+                </div>
+              </div>
+            ) : (
+              <p
+                title="双击可编辑文字"
+                className={`text-[#1E293B] ${paperClassForRole(block.role, nextRole)}`}
+              >
+                {renderInlineSpans(block.content, block.spans)}
+              </p>
+            )}
+            {hasTrackChange && (
+              <span
+                data-testid="track-changes-warning"
+                className="mt-1 inline-block rounded bg-[#B91C1C]/10 px-2 py-0.5 text-xs font-medium text-[#B91C1C]"
+              >
+                含未接受修订记录，建议先在原文档中确认
+              </span>
+            )}
+          </div>
+        );
+      }
+      case 'embedded_table':
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="card-embedded-table"
+            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
+          >
+            <div className="font-semibold">
+              内嵌表格 · {block.rows} 行 × {block.cols} 列（只读保护，原样保留全部单元格内容）
+            </div>
+            {block.previewSummary && (
+              <div className="mt-1 truncate text-[#334155]">{block.previewSummary}</div>
+            )}
+          </div>
+        );
+      case 'embedded_image':
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="card-embedded-image"
+            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
+          >
+            <div className="font-semibold">
+              内嵌插图 · {block.widthPx} × {block.heightPx} 像素（只读保留，导出按版心居中适配）
+            </div>
+          </div>
+        );
+      case 'embedded_formula':
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="card-embedded-formula"
+            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
+          >
+            <div className="font-semibold">数学公式（只读原样保留）</div>
+            {block.previewText && (
+              <div className="mt-1 font-mono text-[#334155]">{block.previewText}</div>
+            )}
+          </div>
+        );
+      case 'raw_passthrough':
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="card-raw-passthrough"
+            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
+          >
+            <div className="font-semibold">复杂排版元素（原样保留，不修改内容）</div>
+            {block.relatedAssets.length > 0 && (
+              <div className="mt-1 text-[#334155]">
+                已完整保留 {block.relatedAssets.length} 项关联图文素材
+              </div>
+            )}
+          </div>
+        );
+      case 'footer_stamp': {
+        if (!block.enabled) return null;
+        const hasFollowing = idx >= 0 && idx + 1 < blocks.length;
+        return (
+          <div
+            key={block.id}
+            data-block-id={block.id}
+            data-testid="block-footer-stamp"
+            className="my-4"
+          >
+            <div className="border-y-2 border-[#1E293B] py-2 text-xs text-[#1E293B]">
+              <div className="mb-1 flex items-center justify-between text-[11px] text-[#64748B]">
+                <span>版记区域（可上下移动）</span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onMoveFooterStamp('up')}
+                    className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 hover:border-[#1E293B]"
+                  >
+                    上移
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onMoveFooterStamp('down')}
+                    className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 hover:border-[#1E293B]"
+                  >
+                    下移
+                  </button>
+                </div>
+              </div>
+              {block.ccOrg?.trim() && (
+                <div className="border-b border-[#CBD5E1] py-1">抄送：{block.ccOrg}。</div>
+              )}
+              <div className="flex justify-between pt-1">
+                <span>{block.printingOrg?.trim() || '（待填写印发机关）'}</span>
+                <span>
+                  {block.printingDate?.trim() ? `${block.printingDate}印发` : '（待填写印发日期）'}
+                </span>
+              </div>
+            </div>
+            {hasFollowing && block.insertSectionBreakAfter && (
+              <div
+                data-testid="footer-section-break-hint"
+                className="mt-2 flex items-center gap-2 text-[11px] text-[#B91C1C]"
+              >
+                <span className="h-px flex-1 border-t border-dashed border-[#B91C1C]" />
+                <span>下一页分节 · 所附文件另起一页</span>
+                <span className="h-px flex-1 border-t border-dashed border-[#B91C1C]" />
+              </div>
+            )}
+          </div>
+        );
+      }
+      default:
+        return null;
+    }
+  }
+
+  if (viewMode === 'paginated' && previewMeta) {
+    return (
+      <div
+        data-testid="paginated-pdf-view"
+        className="mx-auto flex h-[780px] max-w-[794px] flex-col border border-[#CBD5E1] bg-white"
+      >
+        <iframe
+          title="真实分页预览"
+          src={`file:///${previewMeta.pdfPath.replace(/\\/g, '/')}`}
+          className="h-full w-full flex-1 border-0"
+        />
+      </div>
+    );
+  }
+
+  if (!ir || blocks.length === 0) {
+    return (
+      <div
+        data-testid="a4-paper"
+        className="mx-auto flex min-h-[720px] max-w-[794px] flex-col border border-[#CBD5E1] bg-white px-12 py-10"
+      >
+        <div className="mb-6 flex items-center gap-5 border-b border-[#CBD5E1] pb-5">
+          <img
+            src="./brand/duanwen-splash-dark-16x9.png"
+            alt="端文（Duanwen）离线公文排版启动横幅"
+            className="h-24 w-auto rounded border border-[#CBD5E1] object-contain"
+          />
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-[#1E293B]">新建或打开公文</h2>
+            <p className="text-xs leading-5 text-[#64748B]">
+              左侧「版式」栏已默认载入党政机关公文格式（GB/T 9704-2012），可提前设置红头与版记；在下方粘贴正文或直接打开文档/项目即可开始排版。
+            </p>
+          </div>
+        </div>
+
+        <textarea
+          aria-label="待排版文稿"
+          value={draftText}
+          onChange={(e) => onChangeDraftText(e.target.value)}
+          placeholder="在此粘贴公文正文，然后点击「开始智能排版」；或点击下方「打开文件」导入 Word / Markdown / 文本 / 端文项目…"
+          className="min-h-[360px] flex-1 resize-none rounded border border-[#CBD5E1] bg-[#FAF9F6] p-4 text-sm leading-7 text-[#1E293B] focus:border-[#1E293B] focus:outline-none"
+        />
+
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onOpenFile}
+            className="min-w-[120px] rounded border border-[#CBD5E1] bg-white px-4 py-2 text-sm font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-50"
+          >
+            打开文件
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onIngestText}
+            className="min-w-[140px] rounded bg-[#1E293B] px-5 py-2 text-sm font-medium text-white hover:bg-[#334155] disabled:opacity-50"
+          >
+            {busy ? '正在解析…' : '开始智能排版'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="a4-paper"
+      className="mx-auto min-h-[780px] max-w-[794px] border border-[#CBD5E1] bg-white px-16 py-14"
+    >
+      {ir.headerBlock?.enabled && (
+        <div
+          data-testid="red-head-preview"
+          className="mb-6 border-b-2 border-[#B91C1C] pb-3 text-center"
+        >
+          {ir.headerBlock.issuingOrgBanner?.trim() && (
+            <div className="text-2xl font-bold tracking-widest text-[#B91C1C]">
+              {ir.headerBlock.issuingOrgBanner}
+            </div>
+          )}
+          {ir.headerBlock.docNumber?.trim() && (
+            <div className="mt-1.5 text-sm text-[#1E293B]">{ir.headerBlock.docNumber}</div>
+          )}
+        </div>
+      )}
+      <div className="space-y-1">{blocks.map((block, idx) => renderBlock(block, idx))}</div>
+    </div>
+  );
+}

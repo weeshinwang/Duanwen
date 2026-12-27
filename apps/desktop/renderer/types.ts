@@ -246,9 +246,22 @@ export interface DuanwenApi {
   installUserFonts?(profileId?: string): Promise<FontInstallResult | null>;
   listProfiles?(): Promise<{ presets: ProfileSummary[] }>;
   importProfile?(): Promise<{ profile: ProfileSummary } | null>;
-  ingestText(text: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
-  ingestFile?(filePath: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
-  ingestTxtFile(filePath: string, allowStripLeadingLayoutIndent?: boolean): Promise<IngestResult>;
+  ingestText(
+    text: string,
+    allowStripLeadingLayoutIndent?: boolean,
+    profileId?: string,
+  ): Promise<IngestResult>;
+  ingestFile?(
+    filePath: string,
+    allowStripLeadingLayoutIndent?: boolean,
+    comEnginePriority?: string,
+    profileId?: string,
+  ): Promise<IngestResult>;
+  ingestTxtFile(
+    filePath: string,
+    allowStripLeadingLayoutIndent?: boolean,
+    profileId?: string,
+  ): Promise<IngestResult>;
   pickSourceFile?(): Promise<string | null>;
   pickTxtFile(): Promise<string | null>;
   applyReviewFix?(

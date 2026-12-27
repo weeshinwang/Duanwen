@@ -229,21 +229,21 @@ fn wide_chart_excel_uncached_formula_and_landscape_90_deg_vs_standard_footer() {
     assert!(rot_footer.contains(r#"rot="5400000""#));
     assert!(rot_footer.contains("PAGE"));
 
-    // 2. BY/XZ-41-A-2020 默认使用标准底部外侧页码（不生成旋转页码框）
-    let mut by_ir = added["result"]["ir"].clone();
-    by_ir["profileId"] = json!("by-xz-41-a-2020");
-    let by_docx = tmp.join("by_landscape.docx");
-    let exp_by = rpc(
+    // 2. 单项覆盖为标准底部外侧页码时不生成旋转页码框
+    let mut std_ir = added["result"]["ir"].clone();
+    std_ir["attachments"][0]["landscapePageNumberMode"] = json!("standard_bottom_outer");
+    let std_docx = tmp.join("std_landscape.docx");
+    let exp_std = rpc(
         &server,
         "doc.export",
         json!({
-            "ir": by_ir,
-            "outputPath": by_docx.to_string_lossy(),
+            "ir": std_ir,
+            "outputPath": std_docx.to_string_lossy(),
             "sessionDir": sdir.to_string_lossy()
         }),
     );
-    assert!(exp_by["error"].is_null(), "by export error: {exp_by}");
-    assert!(read_zip_text(&by_docx, "word/footer_land_odd.xml").is_none());
+    assert!(exp_std["error"].is_null(), "std export error: {exp_std}");
+    assert!(read_zip_text(&std_docx, "word/footer_land_odd.xml").is_none());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

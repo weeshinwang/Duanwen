@@ -69,6 +69,33 @@ export function updateBlockRole(
   return { ...ir, bodyBlocks: nextBlocks };
 }
 
+export function updateBlockContent(
+  ir: OfficialDocumentIR,
+  blockId: string,
+  nextContent: string,
+): OfficialDocumentIR {
+  const target = ir.bodyBlocks.find((b): b is TextBlock => b.kind === 'text' && b.id === blockId);
+  if (!target || target.content === nextContent) {
+    return ir;
+  }
+  const nextBlocks: BodyBlock[] = ir.bodyBlocks.map((b) => {
+    if (b.kind === 'text' && b.id === blockId) {
+      return {
+        ...b,
+        content: nextContent,
+        spans: [],
+        userConfirmed: true,
+      };
+    }
+    return b;
+  });
+  return {
+    ...ir,
+    bodyBlocks: nextBlocks,
+    userExplicitEditsCount: ir.userExplicitEditsCount + 1,
+  };
+}
+
 export function splitTextBlock(ir: OfficialDocumentIR, blockId: string): OfficialDocumentIR {
   const idx = ir.bodyBlocks.findIndex((b) => b.kind === 'text' && b.id === blockId);
   if (idx === -1) {

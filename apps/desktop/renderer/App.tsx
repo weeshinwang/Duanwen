@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AboutModal } from './components/AboutModal';
 import { AttachmentsPanel } from './components/AttachmentsPanel';
+import { ExportModal, type PackageMode } from './components/ExportModal';
 import { LayoutPanel } from './components/LayoutPanel';
 import { OutlinePanel } from './components/OutlinePanel';
-import { ReviewPanel } from './components/ReviewPanel';
-import { RoleCapsule } from './components/RoleCapsule';
+import { PaperCanvas } from './components/PaperCanvas';
+import { countPendingSuggestions, ReviewPanel } from './components/ReviewPanel';
+import { SettingsModal, type SettingsSection } from './components/SettingsModal';
 import {
   EMPTY_HISTORY,
   mergeWithPreviousTextBlock,
@@ -13,83 +14,41 @@ import {
   resetHistory,
   splitTextBlock,
   undoHistory,
+  updateBlockContent,
   updateBlockRole,
   type IrHistoryState,
 } from './history';
-import { paperClassForRole } from './roles';
 import type {
   AttachmentItem,
   BlockRole,
-  BodyBlock,
   EnvInspectResult,
   FooterStampBlock,
   HeaderBlock,
-  InlineSpan,
   OfficialDocumentIR,
   PreviewPagesResult,
   ProfileSummary,
 } from './types';
 
+const DEFAULT_PROFILE_ID = 'gbt-9704-2012';
+
 const DEFAULT_PROFILES: ProfileSummary[] = [
   {
-    profileId: 'by-xz-41-a-2020',
-    displayName: '公司内部报告 / 讲义（BY/XZ-41-A-2020）',
-    headerBlockDefaultEnabled: false,
-    footerStampDefaultEnabled: false,
-  },
-  {
-    profileId: 'gbt-9704-2012',
+    profileId: DEFAULT_PROFILE_ID,
     displayName: '党政机关公文（GB/T 9704-2012）',
     headerBlockDefaultEnabled: true,
     footerStampDefaultEnabled: true,
   },
 ];
 
-function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNode {
-  if (!spans || spans.length === 0) {
-    return content;
-  }
-  const chars = Array.from(content);
-  const points = new Set<number>([0, chars.length]);
-  for (const sp of spans) {
-    const s = Math.max(0, Math.min(chars.length, sp.start));
-    const e = Math.max(0, Math.min(chars.length, sp.end));
-    if (s < e) {
-      points.add(s);
-      points.add(e);
-    }
-  }
-  const sorted = Array.from(points).sort((a, b) => a - b);
-  const nodes: React.ReactNode[] = [];
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const s = sorted[i];
-    const e = sorted[i + 1];
-    const slice = chars.slice(s, e).join('');
-    let bold = false;
-    let sup = false;
-    let sub = false;
-    for (const sp of spans) {
-      if (sp.start <= s && e <= sp.end) {
-        if (sp.kind === 'leadBold' || sp.kind === 'inlineBold') bold = true;
-        if (sp.kind === 'sup') sup = true;
-        if (sp.kind === 'sub') sub = true;
-      }
-    }
-    let node: React.ReactNode = slice;
-    if (bold) node = <strong className="font-bold">{node}</strong>;
-    if (sup) node = <sup>{node}</sup>;
-    if (sub) node = <sub>{node}</sub>;
-    nodes.push(<React.Fragment key={`${s}-${e}`}>{node}</React.Fragment>);
-  }
-  return nodes;
-}
-
-type LeftTab = 'import' | 'outline' | 'review' | 'layout' | 'attachments';
+type LeftTab = 'outline' | 'review' | 'layout' | 'attachments';
 type StatusTone = 'idle' | 'ok' | 'error';
 
 export function App() {
-  const [leftTab, setLeftTab] = useState<LeftTab>('import');
+  const [leftTab, setLeftTab] = useState<LeftTab>('layout');
   const [profiles, setProfiles] = useState<ProfileSummary[]>(DEFAULT_PROFILES);
+  const [defaultProfileId, setDefaultProfileId] = useState<string>(DEFAULT_PROFILE_ID);
+  const [defaultHeader, setDefaultHeader] = useState<HeaderBlock>({ enabled: false });
+  const [defaultFooter, setDefaultFooter] = useState<FooterStampBlock | undefined>(undefined);
   const [draftText, setDraftText] = useState('');
   const [stripLeadingIndent, setStripLeadingIndent] = useState(true);
   const [history, setHistory] = useState<IrHistoryState>(EMPTY_HISTORY);
@@ -103,7 +62,10 @@ export function App() {
   );
   const [viewMode, setViewMode] = useState<'flow' | 'paginated'>('flow');
   const [previewMeta, setPreviewMeta] = useState<PreviewPagesResult | null>(null);
-  const [aboutOpen, setAboutOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [confirmNewOpen, setConfirmNewOpen] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
@@ -112,17 +74,40 @@ export function App() {
   const ir = history.present;
   const blocks = ir?.bodyBlocks ?? [];
   const reviewFixes = ir?.reviewFixes ?? [];
+  const activeProfileId = ir?.profileId ?? defaultProfileId;
+  const activeHeader = ir ? (ir.headerBlock ?? { enabled: false }) : defaultHeader;
+  const activeFooter = ir
+    ? ir.bodyBlocks.find((b): b is FooterStampBlock => b.kind === 'footer_stamp')
+    : defaultFooter;
 
-  const pendingReviewCount =
-    reviewFixes.filter((f) => f.status === 'pending').length +
-    blocks.reduce(
-      (sum, b) => sum + (b.kind === 'text' ? (b.diagnostics?.length ?? 0) : 0),
-      0,
-    );
+  const pendingSuggestionCount = countPendingSuggestions(blocks, reviewFixes);
 
   const commitIrChange = useCallback((nextIr: OfficialDocumentIR) => {
     setHistory((prev) => pushHistory(prev, nextIr));
   }, []);
+
+  const applyDefaultsToNewIr = useCallback(
+    (incoming: OfficialDocumentIR): OfficialDocumentIR => {
+      const hasFooterInIncoming = incoming.bodyBlocks.some((b) => b.kind === 'footer_stamp');
+      const nextBlocks =
+        defaultFooter?.enabled && !hasFooterInIncoming
+          ? [...incoming.bodyBlocks, { ...defaultFooter }]
+          : incoming.bodyBlocks;
+      return {
+        ...incoming,
+        profileId: defaultProfileId,
+        headerBlock: defaultHeader.enabled ? { ...defaultHeader } : incoming.headerBlock,
+        bodyBlocks: nextBlocks,
+        exportOptions: {
+          packageMode: incoming.exportOptions?.packageMode ?? 'merged_single_doc',
+          emitNativeNumbering: incoming.exportOptions?.emitNativeNumbering ?? false,
+          generatePdf: incoming.exportOptions?.generatePdf ?? false,
+          comEnginePriority,
+        },
+      };
+    },
+    [defaultProfileId, defaultHeader, defaultFooter, comEnginePriority],
+  );
 
   useEffect(() => {
     if (!api?.listProfiles) return;
@@ -141,7 +126,7 @@ export function App() {
       if (!api?.inspectEnv) return;
       try {
         const res = await api.inspectEnv(
-          profileIdOverride ?? ir?.profileId ?? 'by-xz-41-a-2020',
+          profileIdOverride ?? activeProfileId,
           priorityOverride ?? comEnginePriority,
         );
         setEnvInfo(res);
@@ -149,7 +134,7 @@ export function App() {
         // Ignore silent preflight failure
       }
     },
-    [api, ir?.profileId, comEnginePriority],
+    [api, activeProfileId, comEnginePriority],
   );
 
   useEffect(() => {
@@ -160,7 +145,7 @@ export function App() {
     if (!api?.installUserFonts) return;
     setBusyLabel('正在免管理员安装字体并复检…');
     try {
-      const res = await api.installUserFonts(ir?.profileId ?? 'by-xz-41-a-2020');
+      const res = await api.installUserFonts(activeProfileId);
       if (res) {
         setEnvInfo(res.inspectAfter);
         setStatusTone('ok');
@@ -172,7 +157,7 @@ export function App() {
     } finally {
       setBusyLabel(null);
     }
-  }, [api, ir?.profileId]);
+  }, [api, activeProfileId]);
 
   useEffect(() => {
     if (!api?.checkAutosave) return;
@@ -193,8 +178,10 @@ export function App() {
 
   const handleChangeProfile = useCallback(
     (profileId: string) => {
-      if (!ir) return;
-      commitIrChange({ ...ir, profileId });
+      setDefaultProfileId(profileId);
+      if (ir) {
+        commitIrChange({ ...ir, profileId });
+      }
     },
     [ir, commitIrChange],
   );
@@ -209,6 +196,7 @@ export function App() {
           ...prev.filter((p) => p.profileId !== res.profile.profileId),
           res.profile,
         ]);
+        setDefaultProfileId(res.profile.profileId);
         if (ir) {
           commitIrChange({ ...ir, profileId: res.profile.profileId });
         }
@@ -223,21 +211,164 @@ export function App() {
     }
   }, [api, ir, commitIrChange]);
 
-  const handleChangePackageMode = useCallback(
-    (mode: 'merged_single_doc' | 'main_doc_plus_renamed_folder' | 'main_doc_plus_zip') => {
+  const handleUpdateExportOptions = useCallback(
+    (patch: {
+      generatePdf?: boolean;
+      packageMode?: PackageMode;
+      emitNativeNumbering?: boolean;
+    }) => {
       if (!ir) return;
       commitIrChange({
         ...ir,
         exportOptions: {
-          packageMode: mode,
-          emitNativeNumbering: ir.exportOptions?.emitNativeNumbering ?? false,
-          generatePdf: ir.exportOptions?.generatePdf ?? false,
+          packageMode: patch.packageMode ?? ir.exportOptions?.packageMode ?? 'merged_single_doc',
+          emitNativeNumbering:
+            patch.emitNativeNumbering ?? ir.exportOptions?.emitNativeNumbering ?? false,
+          generatePdf: patch.generatePdf ?? ir.exportOptions?.generatePdf ?? false,
           comEnginePriority: ir.exportOptions?.comEnginePriority ?? comEnginePriority,
         },
       });
     },
     [ir, comEnginePriority, commitIrChange],
   );
+
+  const handleUpdateHeader = useCallback(
+    (headerBlock: HeaderBlock) => {
+      setDefaultHeader(headerBlock);
+      if (ir) {
+        commitIrChange({ ...ir, headerBlock });
+      }
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleToggleFooterStamp = useCallback(
+    (enabled: boolean) => {
+      if (!ir) {
+        setDefaultFooter(
+          enabled
+            ? {
+                id: 'blk_footer_stamp',
+                kind: 'footer_stamp',
+                enabled: true,
+                ccOrg: '',
+                printingOrg: '',
+                printingDate: '',
+                insertSectionBreakAfter: true,
+              }
+            : undefined,
+        );
+        return;
+      }
+      const existingIdx = ir.bodyBlocks.findIndex((b) => b.kind === 'footer_stamp');
+      if (enabled) {
+        if (existingIdx >= 0) {
+          const nextBlocks = ir.bodyBlocks.map((b, i) =>
+            i === existingIdx && b.kind === 'footer_stamp' ? { ...b, enabled: true } : b,
+          );
+          commitIrChange({ ...ir, bodyBlocks: nextBlocks });
+        } else {
+          const newFooter: FooterStampBlock = {
+            id: 'blk_footer_stamp',
+            kind: 'footer_stamp',
+            enabled: true,
+            ccOrg: '',
+            printingOrg: '',
+            printingDate: '',
+            insertSectionBreakAfter: true,
+          };
+          commitIrChange({ ...ir, bodyBlocks: [...ir.bodyBlocks, newFooter] });
+        }
+      } else if (existingIdx >= 0) {
+        commitIrChange({
+          ...ir,
+          bodyBlocks: ir.bodyBlocks.filter((_, i) => i !== existingIdx),
+        });
+      }
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleUpdateFooterStamp = useCallback(
+    (patch: Partial<FooterStampBlock>) => {
+      if (!ir) {
+        setDefaultFooter((prev) => (prev ? { ...prev, ...patch } : prev));
+        return;
+      }
+      const nextBlocks = ir.bodyBlocks.map((b) =>
+        b.kind === 'footer_stamp' ? { ...b, ...patch } : b,
+      );
+      commitIrChange({ ...ir, bodyBlocks: nextBlocks });
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleMoveFooterStamp = useCallback(
+    (direction: 'up' | 'down' | 'after_active' | 'end') => {
+      if (!ir) return;
+      const idx = ir.bodyBlocks.findIndex((b) => b.kind === 'footer_stamp');
+      if (idx === -1) return;
+      const nextBlocks = [...ir.bodyBlocks];
+      const [footer] = nextBlocks.splice(idx, 1);
+
+      let target = idx;
+      if (direction === 'up') {
+        target = Math.max(0, idx - 1);
+      } else if (direction === 'down') {
+        target = Math.min(nextBlocks.length, idx + 1);
+      } else if (direction === 'end') {
+        target = nextBlocks.length;
+      } else if (direction === 'after_active' && activeBlockId) {
+        const activeIdx = nextBlocks.findIndex((b) => b.id === activeBlockId);
+        target = activeIdx >= 0 ? activeIdx + 1 : nextBlocks.length;
+      }
+
+      nextBlocks.splice(target, 0, footer);
+      commitIrChange({ ...ir, bodyBlocks: nextBlocks });
+    },
+    [ir, activeBlockId, commitIrChange],
+  );
+
+  const handleRoleChange = useCallback(
+    (blockId: string, role: BlockRole) => {
+      if (!ir) return;
+      commitIrChange(updateBlockRole(ir, blockId, role));
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleEditBlockContent = useCallback(
+    (blockId: string, nextContent: string) => {
+      if (!ir) return;
+      const updated = updateBlockContent(ir, blockId, nextContent);
+      if (updated !== ir) {
+        commitIrChange(updated);
+        setStatusTone('ok');
+        setStatusMessage('已更新段落文字（已记入撤销记录）');
+      }
+    },
+    [ir, commitIrChange],
+  );
+
+  const handleSplitActive = useCallback(() => {
+    if (!ir || !activeBlockId) return;
+    const next = splitTextBlock(ir, activeBlockId);
+    if (next !== ir) {
+      commitIrChange(next);
+      setStatusTone('ok');
+      setStatusMessage('已拆分为独立段落');
+    }
+  }, [ir, activeBlockId, commitIrChange]);
+
+  const handleMergeActive = useCallback(() => {
+    if (!ir || !activeBlockId) return;
+    const next = mergeWithPreviousTextBlock(ir, activeBlockId);
+    if (next !== ir) {
+      commitIrChange(next);
+      setStatusTone('ok');
+      setStatusMessage('已合并至上一段');
+    }
+  }, [ir, activeBlockId, commitIrChange]);
 
   const handleAddAttachment = useCallback(async () => {
     if (!api?.pickAttachmentFile || !api?.addAttachment || !ir) return;
@@ -320,127 +451,6 @@ export function App() {
     [ir, syncAttachmentsWithDaemon],
   );
 
-  const handleToggleNativeNumbering = useCallback(
-    (enabled: boolean) => {
-      if (!ir) return;
-      commitIrChange({
-        ...ir,
-        exportOptions: {
-          packageMode: ir.exportOptions?.packageMode ?? 'merged_single_doc',
-          emitNativeNumbering: enabled,
-          generatePdf: ir.exportOptions?.generatePdf ?? false,
-          comEnginePriority: ir.exportOptions?.comEnginePriority ?? 'wps_first',
-        },
-      });
-    },
-    [ir, commitIrChange],
-  );
-
-  const handleUpdateHeader = useCallback(
-    (headerBlock: HeaderBlock) => {
-      if (!ir) return;
-      commitIrChange({ ...ir, headerBlock });
-    },
-    [ir, commitIrChange],
-  );
-
-  const handleToggleFooterStamp = useCallback(
-    (enabled: boolean) => {
-      if (!ir) return;
-      const existingIdx = ir.bodyBlocks.findIndex((b) => b.kind === 'footer_stamp');
-      if (enabled) {
-        if (existingIdx >= 0) {
-          const nextBlocks = ir.bodyBlocks.map((b, i) =>
-            i === existingIdx && b.kind === 'footer_stamp' ? { ...b, enabled: true } : b,
-          );
-          commitIrChange({ ...ir, bodyBlocks: nextBlocks });
-        } else {
-          const newFooter: FooterStampBlock = {
-            id: 'blk_footer_stamp',
-            kind: 'footer_stamp',
-            enabled: true,
-            ccOrg: '',
-            printingOrg: '',
-            printingDate: '',
-            insertSectionBreakAfter: true,
-          };
-          commitIrChange({ ...ir, bodyBlocks: [...ir.bodyBlocks, newFooter] });
-        }
-      } else if (existingIdx >= 0) {
-        commitIrChange({
-          ...ir,
-          bodyBlocks: ir.bodyBlocks.filter((_, i) => i !== existingIdx),
-        });
-      }
-    },
-    [ir, commitIrChange],
-  );
-
-  const handleUpdateFooterStamp = useCallback(
-    (patch: Partial<FooterStampBlock>) => {
-      if (!ir) return;
-      const nextBlocks = ir.bodyBlocks.map((b) =>
-        b.kind === 'footer_stamp' ? { ...b, ...patch } : b,
-      );
-      commitIrChange({ ...ir, bodyBlocks: nextBlocks });
-    },
-    [ir, commitIrChange],
-  );
-
-  const handleMoveFooterStamp = useCallback(
-    (direction: 'up' | 'down' | 'after_active' | 'end') => {
-      if (!ir) return;
-      const idx = ir.bodyBlocks.findIndex((b) => b.kind === 'footer_stamp');
-      if (idx === -1) return;
-      const nextBlocks = [...ir.bodyBlocks];
-      const [footer] = nextBlocks.splice(idx, 1);
-
-      let target = idx;
-      if (direction === 'up') {
-        target = Math.max(0, idx - 1);
-      } else if (direction === 'down') {
-        target = Math.min(nextBlocks.length, idx + 1);
-      } else if (direction === 'end') {
-        target = nextBlocks.length;
-      } else if (direction === 'after_active' && activeBlockId) {
-        const activeIdx = nextBlocks.findIndex((b) => b.id === activeBlockId);
-        target = activeIdx >= 0 ? activeIdx + 1 : nextBlocks.length;
-      }
-
-      nextBlocks.splice(target, 0, footer);
-      commitIrChange({ ...ir, bodyBlocks: nextBlocks });
-    },
-    [ir, activeBlockId, commitIrChange],
-  );
-
-  const handleRoleChange = useCallback(
-    (blockId: string, role: BlockRole) => {
-      if (!ir) return;
-      commitIrChange(updateBlockRole(ir, blockId, role));
-    },
-    [ir, commitIrChange],
-  );
-
-  const handleSplitActive = useCallback(() => {
-    if (!ir || !activeBlockId) return;
-    const next = splitTextBlock(ir, activeBlockId);
-    if (next !== ir) {
-      commitIrChange(next);
-      setStatusTone('ok');
-      setStatusMessage('已拆分为独立段落');
-    }
-  }, [ir, activeBlockId, commitIrChange]);
-
-  const handleMergeActive = useCallback(() => {
-    if (!ir || !activeBlockId) return;
-    const next = mergeWithPreviousTextBlock(ir, activeBlockId);
-    if (next !== ir) {
-      commitIrChange(next);
-      setStatusTone('ok');
-      setStatusMessage('已合并至上一段');
-    }
-  }, [ir, activeBlockId, commitIrChange]);
-
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
@@ -448,50 +458,155 @@ export function App() {
         target &&
         (target.tagName === 'TEXTAREA' ||
           target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
           target.isContentEditable);
-      if (inInput || busyLabel) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inInput) {
         e.preventDefault();
-        setHistory((prev) => (e.shiftKey ? redoHistory(prev) : undoHistory(prev)));
+        if (e.shiftKey) {
+          setHistory((prev) => redoHistory(prev));
+        } else {
+          setHistory((prev) => undoHistory(prev));
+        }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !inInput) {
         e.preventDefault();
         setHistory((prev) => redoHistory(prev));
         return;
       }
 
-      if (!ir || !activeBlockId) return;
+      if (inInput || !activeBlockId || !ir) {
+        return;
+      }
+
+      const roleShortcutMap: Record<string, BlockRole> = {
+        '0': 'body',
+        '1': 'h1',
+        '2': 'h2',
+        '3': 'h3',
+        '4': 'h4',
+        t: 'main_title',
+      };
+      const mapped = roleShortcutMap[e.key.toLowerCase()];
+      if (mapped && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        handleRoleChange(activeBlockId, mapped);
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         handleSplitActive();
         return;
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-        const keyMap: Record<string, BlockRole> = {
-          '0': 'body',
-          '1': 'h1',
-          '2': 'h2',
-          '3': 'h3',
-          '4': 'h4',
-          t: 'main_title',
-          T: 'main_title',
-        };
-        if (keyMap[e.key]) {
-          e.preventDefault();
-          handleRoleChange(activeBlockId, keyMap[e.key]);
-        } else if (e.key === 'Backspace') {
-          e.preventDefault();
-          handleMergeActive();
-        }
+
+      if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        handleMergeActive();
       }
     }
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [ir, activeBlockId, busyLabel, handleRoleChange, handleSplitActive, handleMergeActive]);
+  }, [activeBlockId, ir, handleRoleChange, handleSplitActive, handleMergeActive]);
+
+  function handleRequestNew() {
+    if (ir) {
+      setConfirmNewOpen(true);
+      return;
+    }
+    resetWorkspaceToNew();
+  }
+
+  function resetWorkspaceToNew() {
+    setConfirmNewOpen(false);
+    setHistory(EMPTY_HISTORY);
+    setSessionDir(undefined);
+    setActiveBlockId(null);
+    setViewMode('flow');
+    setPreviewMeta(null);
+    setDraftText('');
+    setLeftTab('layout');
+    setStatusTone('idle');
+    setStatusMessage('已新建空白公文 · 可在下方粘贴正文或点击「打开」导入文件');
+  }
+
+  async function handleIngestText() {
+    if (!api) return;
+    if (!draftText.trim()) {
+      setStatusTone('error');
+      setStatusMessage('请先输入或粘贴公文正文');
+      return;
+    }
+    setBusyLabel('正在解析文档…');
+    try {
+      const res = await api.ingestText(draftText, stripLeadingIndent, defaultProfileId);
+      const nextIr = applyDefaultsToNewIr(res.ir);
+      setHistory(resetHistory(nextIr));
+      setSessionDir(res.sessionDir);
+      setActiveBlockId(nextIr.bodyBlocks[0]?.id ?? null);
+      setViewMode('flow');
+      setPreviewMeta(null);
+      setLeftTab('outline');
+      setStatusTone('ok');
+      setStatusMessage(`已完成智能排版（共 ${nextIr.sourceFingerprint.visibleCharCount} 字）`);
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '文档解析失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  async function handleOpenFile() {
+    if (!api) return;
+    const picker = api.pickSourceFile ?? api.pickTxtFile;
+    const filePath = await picker();
+    if (!filePath) return;
+
+    setBusyLabel('正在打开并解析文件…');
+    try {
+      const isProject = filePath.toLowerCase().endsWith('.gdoc');
+      const res = api.ingestFile
+        ? await api.ingestFile(filePath, stripLeadingIndent, comEnginePriority, defaultProfileId)
+        : await api.ingestTxtFile(filePath, stripLeadingIndent, defaultProfileId);
+      const nextIr = isProject ? res.ir : applyDefaultsToNewIr(res.ir);
+      setHistory(resetHistory(nextIr));
+      setSessionDir(res.sessionDir);
+      setActiveBlockId(nextIr.bodyBlocks[0]?.id ?? null);
+      setViewMode('flow');
+      setPreviewMeta(null);
+      setLeftTab('outline');
+      setStatusTone('ok');
+      setStatusMessage(
+        isProject
+          ? `已打开端文项目（共 ${nextIr.sourceFingerprint.visibleCharCount} 字）`
+          : `已导入文件（共 ${nextIr.sourceFingerprint.visibleCharCount} 字）`,
+      );
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '打开文件失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  async function handleReviewFix(fixId: string, action: 'accept' | 'ignore') {
+    if (!api?.applyReviewFix || !ir) return;
+    setBusyLabel(action === 'accept' ? '正在应用修改建议…' : '正在更新建议状态…');
+    try {
+      const res = await api.applyReviewFix(ir, fixId, action);
+      commitIrChange(res.ir);
+      setStatusTone('ok');
+      setStatusMessage(action === 'accept' ? '已采纳并应用该条建议' : '已忽略该条建议');
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(err instanceof Error ? err.message : '处理建议失败');
+    } finally {
+      setBusyLabel(null);
+    }
+  }
 
   function handleJumpToBlock(blockId: string) {
     setActiveBlockId(blockId);
@@ -501,92 +616,18 @@ export function App() {
     }
   }
 
-  async function handleIngestText() {
-    if (!api) {
-      setStatusTone('error');
-      setStatusMessage('未检测到本地排版服务');
-      return;
-    }
-    if (!draftText.trim()) {
-      setStatusTone('error');
-      setStatusMessage('请先粘贴公文正文或选择文档文件');
-      return;
-    }
-    setBusyLabel('正在解析文档…');
-    try {
-      const res = await api.ingestText(draftText, stripLeadingIndent);
-      setHistory(resetHistory(res.ir));
-      setSessionDir(res.sessionDir);
-      setActiveBlockId(res.ir.bodyBlocks[0]?.id ?? null);
-      setStatusTone('ok');
-      setStatusMessage(
-        `已完成识别：共 ${res.ir.bodyBlocks.length} 项内容，${res.ir.sourceFingerprint.visibleCharCount} 字`,
-      );
-    } catch (err) {
-      setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '导入失败');
-    } finally {
-      setBusyLabel(null);
-    }
-  }
-
-  async function handlePickSourceFile() {
-    if (!api) {
-      setStatusTone('error');
-      setStatusMessage('未检测到本地排版服务');
-      return;
-    }
-    const picker = api.pickSourceFile ?? api.pickTxtFile;
-    const filePath = await picker();
-    if (!filePath) {
-      return;
-    }
-    setBusyLabel('正在读取文件…');
-    try {
-      const ingestFn = api.ingestFile ?? api.ingestTxtFile;
-      const res = await ingestFn(filePath, stripLeadingIndent);
-      setHistory(resetHistory(res.ir));
-      setSessionDir(res.sessionDir);
-      setActiveBlockId(res.ir.bodyBlocks[0]?.id ?? null);
-      setStatusTone('ok');
-      setStatusMessage(
-        `已导入文件：共 ${res.ir.bodyBlocks.length} 项内容，${res.ir.sourceFingerprint.visibleCharCount} 字`,
-      );
-    } catch (err) {
-      setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '读取文件失败');
-    } finally {
-      setBusyLabel(null);
-    }
-  }
-
-  async function handleReviewFix(fixId: string, action: 'accept' | 'ignore') {
-    if (!api?.applyReviewFix || !ir) {
-      return;
-    }
-    setBusyLabel(action === 'accept' ? '正在应用修改建议…' : '正在更新体检列表…');
-    try {
-      const res = await api.applyReviewFix(ir, fixId, action);
-      commitIrChange(res.ir);
-      setStatusTone('ok');
-      setStatusMessage(action === 'accept' ? '已采纳该条修改建议' : '已忽略该条修改建议');
-    } catch (err) {
-      setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '处理建议失败');
-    } finally {
-      setBusyLabel(null);
-    }
-  }
-
   async function handleSaveProject() {
     if (!api?.saveProject || !ir) return;
-    setBusyLabel('正在保存项目备份…');
+    setBusyLabel('正在保存项目…');
     try {
       const res = await api.saveProject(ir, sessionDir);
-      if (res) {
-        setStatusTone('ok');
-        setStatusMessage('已保存项目备份文件');
+      if (!res) {
+        setStatusTone('idle');
+        setStatusMessage('已取消保存');
+        return;
       }
+      setStatusTone('ok');
+      setStatusMessage('项目已保存，可直接拷贝至其他电脑继续编辑');
     } catch (err) {
       setStatusTone('error');
       setStatusMessage(err instanceof Error ? err.message : '保存项目失败');
@@ -595,30 +636,9 @@ export function App() {
     }
   }
 
-  async function handleOpenProject() {
-    if (!api?.openProject) return;
-    setBusyLabel('正在打开项目备份…');
-    try {
-      const res = await api.openProject();
-      if (res) {
-        setHistory(resetHistory(res.ir));
-        setSessionDir(res.sessionDir);
-        setActiveBlockId(res.ir.bodyBlocks[0]?.id ?? null);
-        setHasAutosaveDraft(false);
-        setStatusTone('ok');
-        setStatusMessage(`已恢复项目：共 ${res.ir.bodyBlocks.length} 项内容`);
-      }
-    } catch (err) {
-      setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '打开项目失败');
-    } finally {
-      setBusyLabel(null);
-    }
-  }
-
   async function handleRestoreAutosave() {
     if (!api?.restoreAutosave) return;
-    setBusyLabel('正在恢复上次未完成草稿…');
+    setBusyLabel('正在恢复上次草稿…');
     try {
       const res = await api.restoreAutosave();
       if (res) {
@@ -626,8 +646,9 @@ export function App() {
         setSessionDir(res.sessionDir);
         setActiveBlockId(res.ir.bodyBlocks[0]?.id ?? null);
         setHasAutosaveDraft(false);
+        setLeftTab('outline');
         setStatusTone('ok');
-        setStatusMessage('已恢复上次未完成草稿');
+        setStatusMessage(`已恢复上次草稿（共 ${res.ir.sourceFingerprint.visibleCharCount} 字）`);
       }
     } catch (err) {
       setStatusTone('error');
@@ -638,16 +659,19 @@ export function App() {
   }
 
   async function handleDiscardAutosave() {
-    setHasAutosaveDraft(false);
     if (api?.discardAutosave) {
       await api.discardAutosave().catch(() => {});
     }
+    setHasAutosaveDraft(false);
   }
 
   async function handleToggleIncognito(next: boolean) {
     setIncognito(next);
     if (api?.setIncognito) {
       await api.setIncognito(next).catch(() => {});
+    }
+    if (next) {
+      setHasAutosaveDraft(false);
     }
     setStatusTone('idle');
     setStatusMessage(
@@ -660,9 +684,7 @@ export function App() {
       setViewMode('flow');
       return;
     }
-    if (!api?.previewPages || !ir) {
-      return;
-    }
+    if (!api?.previewPages || !ir) return;
     setBusyLabel('正在生成真实分页预览…');
     try {
       const res = await api.previewPages(ir, sessionDir);
@@ -682,10 +704,9 @@ export function App() {
     }
   }
 
-  async function handleExportDocx() {
-    if (!api || !ir) {
-      return;
-    }
+  async function handleConfirmExport() {
+    if (!api || !ir) return;
+    setExportModalOpen(false);
     setBusyLabel('正在排版并校验内容完整性…');
     try {
       const res = await api.exportDocx(ir, undefined, sessionDir);
@@ -723,238 +744,111 @@ export function App() {
     }
   }
 
-  function renderBlock(block: BodyBlock, idx: number) {
-    const isActive = block.id === activeBlockId;
-    const activeRing = isActive ? 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30' : '';
-    const nextBlock = blocks[idx + 1];
-    const nextRole = nextBlock?.kind === 'text' ? nextBlock.role : undefined;
-
-    switch (block.kind) {
-      case 'text': {
-        const hasTrackChange = (block.diagnostics ?? []).some(
-          (d) => d.code === 'UNACCEPTED_TRACK_CHANGES',
-        );
-        return (
-          <div
-            key={block.id}
-            data-block-id={block.id}
-            data-testid={`block-${block.role}`}
-            onClick={() => setActiveBlockId(block.id)}
-            className={`group relative cursor-pointer px-1 py-0.5 ${activeRing}`}
-          >
-            <RoleCapsule
-              blockId={block.id}
-              role={block.role}
-              isActive={isActive}
-              onSelectRole={(nextRole) => handleRoleChange(block.id, nextRole)}
-            />
-            <p className={`text-[#1E293B] ${paperClassForRole(block.role, nextRole)}`}>
-              {renderInlineSpans(block.content, block.spans)}
-            </p>
-            {hasTrackChange && (
-              <span
-                data-testid="track-changes-warning"
-                className="mt-1 inline-block rounded bg-[#B91C1C]/10 px-2 py-0.5 text-xs font-medium text-[#B91C1C]"
-              >
-                含未接受修订记录，建议先在原文档中确认
-              </span>
-            )}
-          </div>
-        );
-      }
-      case 'embedded_table':
-        return (
-          <div
-            key={block.id}
-            data-block-id={block.id}
-            data-testid="card-embedded-table"
-            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
-          >
-            <div className="font-semibold">
-              内嵌表格 · {block.rows} 行 × {block.cols} 列（只读保留，导出自动适配版心）
-            </div>
-            {block.previewSummary && (
-              <div className="mt-1 truncate text-[#334155]">表头摘要：{block.previewSummary}</div>
-            )}
-          </div>
-        );
-      case 'embedded_image':
-        return (
-          <div
-            key={block.id}
-            data-block-id={block.id}
-            data-testid="card-embedded-image"
-            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
-          >
-            <div className="font-semibold">
-              内嵌插图 · {block.widthPx} × {block.heightPx} 像素（只读保留，导出按版心居中适配）
-            </div>
-          </div>
-        );
-      case 'embedded_formula':
-        return (
-          <div
-            key={block.id}
-            data-block-id={block.id}
-            data-testid="card-embedded-formula"
-            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
-          >
-            <div className="font-semibold">数学公式（只读原样保留）</div>
-            {block.previewText && (
-              <div className="mt-1 font-mono text-[#334155]">{block.previewText}</div>
-            )}
-          </div>
-        );
-      case 'raw_passthrough':
-        return (
-          <div
-            key={block.id}
-            data-block-id={block.id}
-            data-testid="card-raw-passthrough"
-            className={`my-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-4 py-2.5 text-xs text-[#1E293B] ${activeRing}`}
-          >
-            <div className="font-semibold">复杂排版元素（原样保留，不修改内容）</div>
-            {block.relatedAssets.length > 0 && (
-              <div className="mt-1 text-[#334155]">
-                已完整保留 {block.relatedAssets.length} 项关联图文素材
-              </div>
-            )}
-          </div>
-        );
-      case 'footer_stamp': {
-        if (!block.enabled) return null;
-        const idx = blocks.findIndex((b) => b.id === block.id);
-        const hasFollowing = idx >= 0 && idx + 1 < blocks.length;
-        return (
-          <div key={block.id} data-block-id={block.id} data-testid="block-footer-stamp" className="my-4">
-            <div className="border-y-2 border-[#1E293B] py-2 text-xs text-[#1E293B]">
-              <div className="mb-1 flex items-center justify-between text-[11px] text-[#64748B]">
-                <span>版记区域（可上下移动）</span>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleMoveFooterStamp('up')}
-                    className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 hover:border-[#1E293B]"
-                  >
-                    上移
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleMoveFooterStamp('down')}
-                    className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 hover:border-[#1E293B]"
-                  >
-                    下移
-                  </button>
-                </div>
-              </div>
-              {block.ccOrg?.trim() && (
-                <div className="border-b border-[#CBD5E1] py-1">抄送：{block.ccOrg}。</div>
-              )}
-              <div className="flex justify-between pt-1">
-                <span>{block.printingOrg?.trim() || '（待填写印发机关）'}</span>
-                <span>{block.printingDate?.trim() ? `${block.printingDate}印发` : '（待填写印发日期）'}</span>
-              </div>
-            </div>
-            {hasFollowing && block.insertSectionBreakAfter && (
-              <div
-                data-testid="footer-section-break-hint"
-                className="mt-2 flex items-center gap-2 text-[11px] text-[#B91C1C]"
-              >
-                <span className="h-px flex-1 border-t border-dashed border-[#B91C1C]" />
-                <span>下一页分节 · 所附文件另起一页</span>
-                <span className="h-px flex-1 border-t border-dashed border-[#B91C1C]" />
-              </div>
-            )}
-          </div>
-        );
-      }
-      default:
-        return null;
-    }
-  }
+  const activeProfileName =
+    profiles.find((p) => p.profileId === activeProfileId)?.displayName ??
+    '党政机关公文（GB/T 9704-2012）';
+  const hasMissingFonts = Boolean(envInfo && !envInfo.allRequiredFontsInstalled);
 
   return (
     <div className="flex h-screen flex-col bg-[#FAF9F6] text-[#1E293B]">
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#CBD5E1] bg-white px-5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center p-1.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center p-1.5">
             <img
               src="./brand/duanwen-logo-icon.png"
               alt="端文标识"
               className="h-full w-full object-contain"
             />
           </div>
-          <span className="text-base font-semibold tracking-wide text-[#1E293B]">端文</span>
-          <span className="border-l border-[#CBD5E1] pl-3 text-xs text-[#334155]">
-            {profiles.find((p) => p.profileId === (ir?.profileId ?? 'by-xz-41-a-2020'))
-              ?.displayName ?? '公司内部报告（BY/XZ-41-A-2020）'}
+          <span className="shrink-0 text-base font-semibold tracking-wide text-[#1E293B]">
+            端文
           </span>
-          <button
-            type="button"
-            onClick={() => setAboutOpen(true)}
-            className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] text-[#334155] hover:border-[#1E293B] hover:text-[#1E293B]"
-          >
-            关于
-          </button>
+          <span className="truncate border-l border-[#CBD5E1] pl-3 text-xs text-[#64748B]">
+            {activeProfileName}
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="flex cursor-pointer items-center gap-1.5 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-2.5 py-1.5 text-xs text-[#334155]">
-            <input
-              type="checkbox"
-              aria-label="无痕模式"
-              checked={incognito}
-              onChange={(e) => void handleToggleIncognito(e.target.checked)}
-            />
-            <span>无痕模式</span>
-          </label>
+        <div className="flex shrink-0 items-center gap-2">
+          {/* 1. 编辑组（弱化次操作） */}
+          <div className="flex items-center gap-1" role="group" aria-label="编辑操作">
+            <button
+              type="button"
+              onClick={() => setHistory((prev) => undoHistory(prev))}
+              disabled={history.past.length === 0 || Boolean(busyLabel)}
+              className="min-w-[48px] rounded px-2 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#FAF9F6] hover:text-[#1E293B] disabled:opacity-35"
+            >
+              撤销
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistory((prev) => redoHistory(prev))}
+              disabled={history.future.length === 0 || Boolean(busyLabel)}
+              className="min-w-[48px] rounded px-2 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#FAF9F6] hover:text-[#1E293B] disabled:opacity-35"
+            >
+              重做
+            </button>
+          </div>
+
+          <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
+
+          {/* 2. 文件组 */}
+          <div className="flex items-center gap-1.5" role="group" aria-label="文件操作">
+            <button
+              type="button"
+              onClick={handleRequestNew}
+              disabled={Boolean(busyLabel)}
+              className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+            >
+              新建
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleOpenFile()}
+              disabled={Boolean(busyLabel)}
+              className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+            >
+              打开
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveProject()}
+              disabled={!ir || Boolean(busyLabel)}
+              className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+            >
+              保存
+            </button>
+          </div>
+
+          <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
+
+          {/* 3. 主操作（唯一红色实心主按钮） */}
           <button
             type="button"
-            onClick={() => setHistory((prev) => undoHistory(prev))}
-            disabled={history.past.length === 0 || Boolean(busyLabel)}
-            className="min-w-[54px] rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
-          >
-            撤销
-          </button>
-          <button
-            type="button"
-            onClick={() => setHistory((prev) => redoHistory(prev))}
-            disabled={history.future.length === 0 || Boolean(busyLabel)}
-            className="min-w-[54px] rounded border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
-          >
-            重做
-          </button>
-          <button
-            type="button"
-            onClick={handleOpenProject}
-            disabled={Boolean(busyLabel)}
-            className="min-w-[84px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-50"
-          >
-            打开项目
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveProject}
+            onClick={() => setExportModalOpen(true)}
             disabled={!ir || Boolean(busyLabel)}
-            className="min-w-[84px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+            className="min-w-[76px] rounded bg-[#B91C1C] px-4 py-1.5 text-sm font-medium text-white hover:bg-[#991B1B] disabled:opacity-40"
           >
-            保存项目
+            {busyLabel === '正在排版并校验内容完整性…' ? '导出中…' : '导出'}
           </button>
+
+          <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
+
+          {/* 4. 系统入口 */}
           <button
             type="button"
-            onClick={handlePickSourceFile}
-            disabled={Boolean(busyLabel)}
-            className="min-w-[104px] rounded border border-[#CBD5E1] bg-white px-3 py-1.5 text-sm font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-50"
+            onClick={() => {
+              setSettingsSection('general');
+              setSettingsOpen(true);
+            }}
+            className="relative min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#334155] hover:border-[#1E293B] hover:text-[#1E293B]"
           >
-            选择文档文件
-          </button>
-          <button
-            type="button"
-            onClick={handleExportDocx}
-            disabled={!ir || Boolean(busyLabel)}
-            className="min-w-[132px] rounded bg-[#B91C1C] px-4 py-1.5 text-sm font-medium text-white hover:bg-[#991B1B] disabled:opacity-40"
-          >
-            {busyLabel === '正在排版并校验内容完整性…' ? '正在导出…' : '导出 Word 文档'}
+            设置
+            {hasMissingFonts && (
+              <span
+                title="本机缺少部分国标字体"
+                className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[#B91C1C]"
+              />
+            )}
           </button>
         </div>
       </header>
@@ -964,21 +858,8 @@ export function App() {
           <div
             role="tablist"
             aria-label="左侧控制栏"
-            className="grid grid-cols-5 border-b border-[#CBD5E1]"
+            className="grid grid-cols-4 border-b border-[#CBD5E1]"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={leftTab === 'import'}
-              onClick={() => setLeftTab('import')}
-              className={`py-2.5 text-xs font-medium ${
-                leftTab === 'import'
-                  ? 'border-b-2 border-[#B91C1C] text-[#B91C1C]'
-                  : 'text-[#334155] hover:bg-[#FAF9F6]'
-              }`}
-            >
-              导入
-            </button>
             <button
               type="button"
               role="tab"
@@ -1003,13 +884,14 @@ export function App() {
                   : 'text-[#334155] hover:bg-[#FAF9F6]'
               }`}
             >
-              <span>体检</span>
+              <span>建议</span>
               <span
+                data-testid="suggestions-badge"
                 className={`inline-flex min-w-[18px] justify-center rounded-full px-1 text-[10px] ${
-                  pendingReviewCount > 0 ? 'bg-[#B91C1C] text-white' : 'invisible'
+                  pendingSuggestionCount > 0 ? 'bg-[#B91C1C] text-white' : 'invisible'
                 }`}
               >
-                {pendingReviewCount}
+                {pendingSuggestionCount}
               </span>
             </button>
             <button
@@ -1041,35 +923,6 @@ export function App() {
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col p-4">
-            {leftTab === 'import' && (
-              <>
-                <h2 className="mb-2 text-sm font-semibold text-[#1E293B]">粘贴待排版文稿</h2>
-                <textarea
-                  aria-label="待排版文稿"
-                  value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
-                  placeholder="在此粘贴公文正文，或点击右上角导入 Word / Markdown / 文本文件…"
-                  className="min-h-0 flex-1 resize-none rounded border border-[#CBD5E1] bg-[#FAF9F6] p-3 text-sm leading-6 text-[#1E293B] focus:border-[#1E293B] focus:outline-none"
-                />
-                <label className="mt-3 flex items-center gap-2 text-xs text-[#334155]">
-                  <input
-                    type="checkbox"
-                    checked={stripLeadingIndent}
-                    onChange={(e) => setStripLeadingIndent(e.target.checked)}
-                  />
-                  <span>仅移除段首多余空白缩进</span>
-                </label>
-                <button
-                  type="button"
-                  onClick={handleIngestText}
-                  disabled={Boolean(busyLabel)}
-                  className="mt-3 w-full rounded bg-[#1E293B] py-2 text-sm font-medium text-white hover:bg-[#334155] disabled:opacity-50"
-                >
-                  {busyLabel === '正在解析文档…' ? '正在解析…' : '开始智能排版'}
-                </button>
-              </>
-            )}
-
             {leftTab === 'outline' && (
               <OutlinePanel
                 blocks={blocks}
@@ -1084,36 +937,19 @@ export function App() {
                 reviewFixes={reviewFixes}
                 disabled={Boolean(busyLabel)}
                 onJumpToBlock={handleJumpToBlock}
-                onHandleFix={handleReviewFix}
+                onHandleFix={(fixId, action) => void handleReviewFix(fixId, action)}
               />
             )}
 
             {leftTab === 'layout' && (
               <LayoutPanel
-                ir={ir}
+                hasDocument={Boolean(ir)}
+                profileId={activeProfileId}
                 profiles={profiles}
-                envInfo={envInfo}
-                comEnginePriority={comEnginePriority}
+                headerBlock={activeHeader}
+                footerBlock={activeFooter}
                 activeBlockId={activeBlockId}
                 onChangeProfile={handleChangeProfile}
-                onImportProfile={handleImportProfile}
-                onChangeComEngine={(next) => {
-                  setComEnginePriority(next);
-                  if (ir) {
-                    commitIrChange({
-                      ...ir,
-                      exportOptions: {
-                        packageMode: ir.exportOptions?.packageMode ?? 'merged_single_doc',
-                        emitNativeNumbering: ir.exportOptions?.emitNativeNumbering ?? false,
-                        generatePdf: ir.exportOptions?.generatePdf ?? false,
-                        comEnginePriority: next,
-                      },
-                    });
-                  }
-                }}
-                onInspectEnv={() => void handleInspectEnv()}
-                onInstallUserFonts={() => void handleInstallUserFonts()}
-                onToggleNativeNumbering={handleToggleNativeNumbering}
                 onUpdateHeader={handleUpdateHeader}
                 onToggleFooterStamp={handleToggleFooterStamp}
                 onUpdateFooterStamp={handleUpdateFooterStamp}
@@ -1129,37 +965,36 @@ export function App() {
                 onUpdateAttachment={handleUpdateAttachment}
                 onMoveAttachment={handleMoveAttachment}
                 onRemoveAttachment={handleRemoveAttachment}
-                onChangePackageMode={handleChangePackageMode}
               />
             )}
           </div>
         </aside>
 
         <main className="flex flex-1 flex-col overflow-hidden">
-          <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#CBD5E1] bg-white px-6 text-xs">
-            <div className="flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] p-0.5">
-              <button
-                type="button"
-                onClick={() => void handleSwitchViewMode('flow')}
-                className={`min-w-[84px] rounded px-2.5 py-1 font-medium ${
-                  viewMode === 'flow' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
-                }`}
-              >
-                流式 A4
-              </button>
-              <button
-                type="button"
-                disabled={!ir || Boolean(busyLabel)}
-                onClick={() => void handleSwitchViewMode('paginated')}
-                className={`min-w-[100px] rounded px-2.5 py-1 font-medium disabled:opacity-40 ${
-                  viewMode === 'paginated' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
-                }`}
-              >
-                真实分页预览
-              </button>
-            </div>
+          {ir && (
+            <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#CBD5E1] bg-white px-6 text-xs">
+              <div className="flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchViewMode('flow')}
+                  className={`min-w-[84px] rounded px-2.5 py-1 font-medium ${
+                    viewMode === 'flow' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
+                  }`}
+                >
+                  流式 A4
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyLabel)}
+                  onClick={() => void handleSwitchViewMode('paginated')}
+                  className={`min-w-[100px] rounded px-2.5 py-1 font-medium disabled:opacity-40 ${
+                    viewMode === 'paginated' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
+                  }`}
+                >
+                  真实分页预览
+                </button>
+              </div>
 
-            <div className="flex items-center gap-3">
               {previewMeta && viewMode === 'paginated' && (
                 <span
                   data-testid="pagination-summary"
@@ -1171,78 +1006,26 @@ export function App() {
                   {previewMeta.isOddPages ? ' · 奇数页（双面装订请注意末页留白）' : ''}
                 </span>
               )}
-              <label className="flex cursor-pointer items-center gap-1.5 text-[#334155]">
-                <input
-                  type="checkbox"
-                  aria-label="同时导出 PDF"
-                  disabled={!ir}
-                  checked={Boolean(ir?.exportOptions?.generatePdf)}
-                  onChange={(e) => {
-                    if (!ir) return;
-                    commitIrChange({
-                      ...ir,
-                      exportOptions: {
-                        packageMode: ir.exportOptions?.packageMode ?? 'merged_single_doc',
-                        emitNativeNumbering: ir.exportOptions?.emitNativeNumbering ?? false,
-                        generatePdf: e.target.checked,
-                        comEnginePriority,
-                      },
-                    });
-                  }}
-                />
-                <span>同时导出 PDF</span>
-              </label>
             </div>
-          </div>
+          )}
 
           <div className="flex-1 overflow-y-auto py-8 pl-28 pr-8">
-            {viewMode === 'paginated' && previewMeta ? (
-              <div
-                data-testid="paginated-pdf-view"
-                className="mx-auto flex h-[780px] max-w-[794px] flex-col border border-[#CBD5E1] bg-white"
-              >
-                <iframe
-                  title="真实分页预览"
-                  src={`file:///${previewMeta.pdfPath.replace(/\\/g, '/')}`}
-                  className="h-full w-full flex-1 border-0"
-                />
-              </div>
-            ) : (
-              <div
-                data-testid="a4-paper"
-                className="mx-auto min-h-[780px] max-w-[794px] border border-[#CBD5E1] bg-white px-16 py-14"
-              >
-                {ir?.headerBlock?.enabled && (
-                  <div
-                    data-testid="red-head-preview"
-                    className="mb-6 border-b-2 border-[#B91C1C] pb-3 text-center"
-                  >
-                    {ir.headerBlock.issuingOrgBanner?.trim() && (
-                      <div className="text-2xl font-bold tracking-widest text-[#B91C1C]">
-                        {ir.headerBlock.issuingOrgBanner}
-                      </div>
-                    )}
-                    {ir.headerBlock.docNumber?.trim() && (
-                      <div className="mt-1.5 text-sm text-[#1E293B]">{ir.headerBlock.docNumber}</div>
-                    )}
-                  </div>
-                )}
-                {blocks.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center gap-5 py-16 text-center">
-                    <img
-                      src="./brand/duanwen-splash-dark-16x9.png"
-                      alt="端文（Duanwen）离线公文排版启动横幅"
-                      className="w-full max-w-md rounded border border-[#CBD5E1] object-contain"
-                    />
-                    <div className="text-sm text-[#334155]">
-                      请在左侧粘贴文稿或导入 Word / Markdown / 文本文件以预览公文版面
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-1">{blocks.map((block, idx) => renderBlock(block, idx))}</div>
-                )}
-              </div>
-            )}
+            <PaperCanvas
+              ir={ir}
+              blocks={blocks}
+              activeBlockId={activeBlockId}
+              draftText={draftText}
+              busy={Boolean(busyLabel)}
+              viewMode={viewMode}
+              previewMeta={previewMeta}
+              onChangeDraftText={setDraftText}
+              onIngestText={() => void handleIngestText()}
+              onOpenFile={() => void handleOpenFile()}
+              onSelectBlock={setActiveBlockId}
+              onRoleChange={handleRoleChange}
+              onEditBlockContent={handleEditBlockContent}
+              onMoveFooterStamp={(dir) => handleMoveFooterStamp(dir)}
+            />
           </div>
         </main>
 
@@ -1259,6 +1042,14 @@ export function App() {
 
       <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#CBD5E1] bg-white px-5 text-xs">
         <div className="flex items-center gap-3">
+          {incognito && (
+            <span
+              data-testid="incognito-indicator"
+              className="rounded border border-[#1E293B] bg-[#1E293B] px-1.5 py-0.5 text-[10px] font-medium text-white"
+            >
+              无痕
+            </span>
+          )}
           <span
             data-testid="status-bar"
             className={
@@ -1292,10 +1083,87 @@ export function App() {
           )}
         </div>
         <span className="text-[#64748B]">
-          快捷键：1–4 标题 · 0 正文 · T 主标题 · Ctrl+Z 撤销
+          双击段落编辑文字 · 1–4 标题 · 0 正文 · T 主标题 · Ctrl+Z 撤销
         </span>
       </footer>
-      <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
+
+      <ExportModal
+        open={exportModalOpen}
+        ir={ir}
+        envInfo={envInfo}
+        busy={Boolean(busyLabel)}
+        onClose={() => setExportModalOpen(false)}
+        onUpdateExportOptions={handleUpdateExportOptions}
+        onOpenFontSettings={() => {
+          setExportModalOpen(false);
+          setSettingsSection('fonts');
+          setSettingsOpen(true);
+        }}
+        onConfirmExport={() => void handleConfirmExport()}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        initialSection={settingsSection}
+        incognito={incognito}
+        stripLeadingIndent={stripLeadingIndent}
+        envInfo={envInfo}
+        comEnginePriority={comEnginePriority}
+        profiles={profiles}
+        busy={Boolean(busyLabel)}
+        onClose={() => setSettingsOpen(false)}
+        onToggleIncognito={(next) => void handleToggleIncognito(next)}
+        onToggleStripLeadingIndent={setStripLeadingIndent}
+        onInspectEnv={() => void handleInspectEnv()}
+        onInstallUserFonts={() => void handleInstallUserFonts()}
+        onChangeComEngine={(next) => {
+          setComEnginePriority(next);
+          if (ir) {
+            commitIrChange({
+              ...ir,
+              exportOptions: {
+                packageMode: ir.exportOptions?.packageMode ?? 'merged_single_doc',
+                emitNativeNumbering: ir.exportOptions?.emitNativeNumbering ?? false,
+                generatePdf: ir.exportOptions?.generatePdf ?? false,
+                comEnginePriority: next,
+              },
+            });
+          }
+        }}
+        onImportProfile={() => void handleImportProfile()}
+      />
+
+      {confirmNewOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认新建公文"
+          className="fixed inset-0 z-30 flex items-center justify-center bg-[#1E293B]/45 p-6"
+        >
+          <div className="w-full max-w-sm rounded border border-[#CBD5E1] bg-white p-5 text-xs">
+            <h3 className="text-sm font-semibold text-[#1E293B]">新建空白公文？</h3>
+            <p className="mt-2 leading-5 text-[#334155]">
+              当前文档尚未关闭，新建将清空当前画布。如需保留，请先点击顶部「保存」。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmNewOpen(false)}
+                className="min-w-[64px] rounded border border-[#CBD5E1] bg-white px-3 py-1.5 font-medium text-[#334155] hover:bg-[#FAF9F6]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={resetWorkspaceToNew}
+                className="min-w-[84px] rounded bg-[#B91C1C] px-3 py-1.5 font-medium text-white hover:bg-[#991B1B]"
+              >
+                确认新建
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

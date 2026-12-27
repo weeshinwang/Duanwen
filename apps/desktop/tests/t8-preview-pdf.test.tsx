@@ -67,9 +67,9 @@ describe('T8 真实分页预览、奇数页提醒与 PDF 降级导出', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+    await user.click(screen.getByRole('button', { name: '打开' }));
     await waitFor(() => {
-      expect(screen.getByText('分页预览测试文档')).toBeInTheDocument();
+      expect(screen.getByTestId('block-main_title')).toHaveTextContent('分页预览测试文档');
     });
 
     await user.click(screen.getByRole('button', { name: '真实分页预览' }));
@@ -78,12 +78,13 @@ describe('T8 真实分页预览、奇数页提醒与 PDF 降级导出', () => {
     });
     expect(screen.getByTestId('pagination-summary')).toHaveTextContent('共 3 页 · 奇数页');
 
-    // Switch back to flowing A4 and export with degraded PDF warning
+    // Switch back to flowing A4 and export with PDF enabled inside unified Export modal
     await user.click(screen.getByRole('button', { name: '流式 A4' }));
     expect(screen.getByTestId('a4-paper')).toBeInTheDocument();
 
+    await user.click(screen.getByRole('button', { name: '导出' }));
     await user.click(screen.getByLabelText('同时导出 PDF'));
-    await user.click(screen.getByRole('button', { name: '导出 Word 文档' }));
+    await user.click(screen.getByRole('button', { name: '选择位置并导出' }));
     await waitFor(() => {
       expect(screen.getByTestId('status-bar')).toHaveTextContent('已成功导出 Word 文档，但 PDF 固化失败并自动降级');
     });

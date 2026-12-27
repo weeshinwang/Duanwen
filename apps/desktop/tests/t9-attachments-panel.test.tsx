@@ -119,8 +119,9 @@ describe('T9 Attachments panel & delivery package mode seam', () => {
       expect(screen.getByTestId('uncached-formula-warning')).toBeInTheDocument();
     });
 
+    await user.click(screen.getByRole('button', { name: '导出' }));
     await user.selectOptions(screen.getByLabelText('交付打包方式'), 'main_doc_plus_zip');
-    await user.click(screen.getByRole('button', { name: '导出 Word 文档' }));
+    await user.click(screen.getByRole('button', { name: '选择位置并导出' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('status-bar')).toHaveTextContent('已生成交付附件包');

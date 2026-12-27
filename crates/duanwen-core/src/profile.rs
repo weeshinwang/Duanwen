@@ -97,9 +97,14 @@ pub fn load_builtin_profiles() -> Result<BuiltinProfiles, ProfileError> {
 
 pub fn get_builtin_profile(profile_id: &str) -> Result<RegulationProfile, ProfileError> {
     let all = load_builtin_profiles()?;
+    let target_id = if profile_id == "by-xz-41-a-2020" {
+        "gbt-9704-2012"
+    } else {
+        profile_id
+    };
     all.presets
         .into_iter()
-        .find(|p| p.profile_id == profile_id)
+        .find(|p| p.profile_id == target_id)
         .ok_or_else(|| ProfileError::NotFound(profile_id.to_string()))
 }
 

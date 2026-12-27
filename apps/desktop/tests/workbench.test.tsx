@@ -152,7 +152,8 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     expect(screen.getByTestId('block-h1')).toHaveTextContent('一、检查范围');
     expect(screen.getByTestId('block-body')).toHaveTextContent('各车间应按期完成自查并形成台账。');
 
-    await user.click(screen.getByRole('button', { name: '导出 Word 文档' }));
+    await user.click(screen.getByRole('button', { name: '导出' }));
+    await user.click(screen.getByRole('button', { name: '选择位置并导出' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('status-bar')).toHaveTextContent('内容零增删校验通过：38 字');
@@ -168,12 +169,13 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+    await user.click(screen.getByRole('button', { name: '打开' }));
     await waitFor(() => {
       expect(screen.getByTestId('block-main_title')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole('button', { name: '导出 Word 文档' }));
+    await user.click(screen.getByRole('button', { name: '导出' }));
+    await user.click(screen.getByRole('button', { name: '选择位置并导出' }));
     await waitFor(() => {
       expect(screen.getByTestId('status-bar')).toHaveTextContent('可见字符流不一致');
     });
@@ -188,7 +190,7 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+    await user.click(screen.getByRole('button', { name: '打开' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('card-embedded-table')).toHaveTextContent('3 行 × 4 列');
@@ -199,7 +201,7 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     expect(screen.getByTestId('track-changes-warning')).toHaveTextContent('含未接受修订记录');
   });
 
-  it('左控「大纲」与「体检」栏独立呈现，支持点击跳转与显式采纳字面建议', async () => {
+  it('左控「大纲」与去重「建议」栏独立呈现，角标不重复计数并支持显式采纳建议', async () => {
     const baseIr: OfficialDocumentIR = {
       ...createFixtureIr(),
       bodyBlocks: [
@@ -255,7 +257,7 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: '选择文档文件' }));
+    await user.click(screen.getByRole('button', { name: '打开' }));
     await waitFor(() => {
       expect(screen.getByTestId('block-main_title')).toHaveTextContent('关于开展质量检查的通知。');
     });
@@ -266,15 +268,21 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     expect(screen.getByTestId('outline-item-blk_0002')).toBeInTheDocument();
     await user.click(screen.getByTestId('outline-item-blk_0002'));
 
-    // 切换到「体检」栏验证告警与 Opt-in 采纳
-    await user.click(screen.getByRole('tab', { name: /体检/ }));
-    expect(screen.getByTestId('diag-item-TRAILING_PUNCTUATION_ON_HEADING')).toBeInTheDocument();
+    // 切换到统一去重后的「建议」栏：同段落同类问题只计 1 条、不重复展示「结构与规范提醒」
+    expect(screen.getByTestId('suggestions-badge')).toHaveTextContent('1');
+    await user.click(screen.getByRole('tab', { name: /建议/ }));
+    expect(screen.queryByText(/结构与规范提醒/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('diag-item-TRAILING_PUNCTUATION_ON_HEADING')).not.toBeInTheDocument();
     expect(screen.getByTestId('review-fix-fix_0001')).toHaveTextContent('移除标题末尾标点');
 
     await user.click(screen.getByRole('button', { name: '采纳' }));
     await waitFor(() => {
       expect(screen.getByTestId('block-main_title')).toHaveTextContent('关于开展质量检查的通知');
     });
-    expect(mockApi.applyReviewFix).toHaveBeenCalledWith(baseIr, 'fix_0001', 'accept');
+    expect(mockApi.applyReviewFix).toHaveBeenCalledWith(
+      expect.objectContaining({ docId: baseIr.docId }),
+      'fix_0001',
+      'accept',
+    );
   });
 });
