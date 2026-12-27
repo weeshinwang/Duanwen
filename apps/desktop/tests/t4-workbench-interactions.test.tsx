@@ -91,11 +91,14 @@ describe('T4 右纸精校交互：纸外分组胶囊、快捷键、Undo/Redo 与
       toJSON: () => ({}),
     });
 
-    await user.click(capsule);
+    // Hover onto capsule immediately expands all role options to the left (no click needed)
+    await user.hover(capsule);
     const menu = screen.getByTestId('role-menu-blk_0002');
     expect(menu).toHaveAttribute('data-placement', 'top');
     expect(menu).toHaveTextContent('常用正文与层级');
     expect(menu).toHaveTextContent('文头与文尾');
+    expect(menu).toHaveTextContent('落款单位');
+    expect(menu).toHaveTextContent('成文日期');
 
     await user.click(screen.getByRole('option', { name: /一级标题/ }));
     expect(screen.getByTestId('role-capsule-blk_0002')).toHaveTextContent('一级标题');

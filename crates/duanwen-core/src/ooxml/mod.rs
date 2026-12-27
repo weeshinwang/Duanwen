@@ -246,15 +246,20 @@ fn build_document_xml(
     let mut active_num_id: u32 = 1;
     let mut num_counters: [u32; 4] = [0; 4];
     for (idx, block) in ir.body_blocks.iter().enumerate() {
-        let next_role = ir.body_blocks.get(idx + 1).and_then(|b| match b {
-            BodyBlock::Text(ntb) => Some(ntb.role),
+        let prev_text = idx.checked_sub(1).and_then(|pi| match ir.body_blocks.get(pi) {
+            Some(BodyBlock::Text(ptb)) => Some((ptb.role, ptb.content.as_str())),
+            _ => None,
+        });
+        let next_text = ir.body_blocks.get(idx + 1).and_then(|b| match b {
+            BodyBlock::Text(ntb) => Some((ntb.role, ntb.content.as_str())),
             _ => None,
         });
         match block {
             BodyBlock::Text(tb) => write_text_paragraph(
                 &mut writer,
                 tb,
-                next_role,
+                prev_text,
+                next_text,
                 profile,
                 ir.export_options.emit_native_numbering,
                 active_num_id,
@@ -631,11 +636,54 @@ fn is_header_zone_role(role: BlockRole) -> bool {
     )
 }
 
+fn visual_char_width(s: &str) -> f64 {
+    s.chars()
+        .map(|c| if c.is_ascii() { 0.5 } else { 1.0 })
+        .sum()
+}
+
+/// GB/T 9704-2012 §7.3.5.1：成文日期右空四字，发文机关署名以成文日期为准居中编排（长机关名保底右空二字）
+fn compute_signature_right_chars(
+    role: BlockRole,
+    content: &str,
+    prev_text: Option<(BlockRole, &str)>,
+    next_text: Option<(BlockRole, &str)>,
+) -> Option<f64> {
+    match role {
+        BlockRole::SignatureOrg => {
+            if let Some((BlockRole::SignatureDate, date_str)) = next_text {
+                let org_w = visual_char_width(content);
+                let date_w = visual_char_width(date_str);
+                let org_right = (4.0 + (date_w - org_w) / 2.0).max(2.0);
+                Some(org_right)
+            } else {
+                Some(4.0)
+            }
+        }
+        BlockRole::SignatureDate => {
+            if let Some((BlockRole::SignatureOrg, org_str)) = prev_text {
+                let org_w = visual_char_width(org_str);
+                let date_w = visual_char_width(content);
+                let raw_org_right = 4.0 + (date_w - org_w) / 2.0;
+                if raw_org_right < 2.0 {
+                    Some((2.0 + (org_w - date_w) / 2.0).max(2.0))
+                } else {
+                    Some(4.0)
+                }
+            } else {
+                Some(4.0)
+            }
+        }
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_text_paragraph(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     tb: &TextBlock,
-    next_role: Option<BlockRole>,
+    prev_text: Option<(BlockRole, &str)>,
+    next_text: Option<(BlockRole, &str)>,
     profile: &RegulationProfile,
     emit_native_numbering: bool,
     active_num_id: u32,
@@ -643,6 +691,16 @@ fn write_text_paragraph(
 ) -> Result<(), ExportError> {
     let style = resolve_block_style(tb.role, profile);
     let line_twips = (profile.page.line_spacing_pt * 20.0).round() as u32;
+    let prev_role = prev_text.map(|(r, _)| r);
+    let next_role = next_text.map(|(r, _)| r);
+    // 落款区与前文正文之间空一行（不插空字符，以段前距实现）
+    let before_twips = if matches!(tb.role, BlockRole::SignatureOrg | BlockRole::SignatureDate)
+        && !matches!(prev_role, Some(BlockRole::SignatureOrg | BlockRole::SignatureDate))
+    {
+        line_twips
+    } else {
+        0
+    };
     // 严格遵守文头空一行规范（不插入空段落字符，以段后距实现）：
     // 1) 文种（doc_type）下方空一行；2) 文头区最后一行（日期/署名/副标题/主标题）与正文间空一行
     let after_twips = if tb.role == BlockRole::DocType {
@@ -713,7 +771,8 @@ fn write_text_paragraph(
         .map_err(|e| ExportError::Xml(e.to_string()))?;
 
     let mut spacing = BytesStart::new("w:spacing");
-    spacing.push_attribute(("w:before", "0"));
+    let before_str = before_twips.to_string();
+    spacing.push_attribute(("w:before", before_str.as_str()));
     let after_str = after_twips.to_string();
     spacing.push_attribute(("w:after", after_str.as_str()));
     let line_str = line_twips.to_string();
@@ -730,10 +789,16 @@ fn write_text_paragraph(
         writer
             .write_event(Event::Empty(ind))
             .map_err(|e| ExportError::Xml(e.to_string()))?;
-    } else if matches!(tb.role, BlockRole::SignatureOrg | BlockRole::SignatureDate) {
+    } else if let Some(right_c) =
+        compute_signature_right_chars(tb.role, &tb.content, prev_text, next_text)
+    {
+        let right_twips = (right_c * 320.0).round() as u32;
+        let right_chars = (right_c * 100.0).round() as u32;
+        let right_twips_str = right_twips.to_string();
+        let right_chars_str = right_chars.to_string();
         let mut ind = BytesStart::new("w:ind");
-        ind.push_attribute(("w:right", "1280"));
-        ind.push_attribute(("w:rightChars", "400"));
+        ind.push_attribute(("w:right", right_twips_str.as_str()));
+        ind.push_attribute(("w:rightChars", right_chars_str.as_str()));
         writer
             .write_event(Event::Empty(ind))
             .map_err(|e| ExportError::Xml(e.to_string()))?;

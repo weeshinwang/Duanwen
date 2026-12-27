@@ -46,7 +46,7 @@ describe('T10 Brand visual assets, pure 4 tabs, & Settings modal (v1.0.1)', () =
       'src',
       './brand/duanwen-lockup-light-16x9.png',
     );
-    expect(dialog).toHaveTextContent('端文（Duanwen）v1.0.1');
+    expect(dialog).toHaveTextContent('端文（Duanwen）v1.0.2');
     expect(dialog).toHaveTextContent('不捆绑任何商业字体文件');
 
     await user.click(screen.getByRole('button', { name: '完成' }));

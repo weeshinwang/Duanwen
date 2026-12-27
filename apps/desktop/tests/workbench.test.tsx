@@ -273,7 +273,51 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     await user.click(screen.getByRole('tab', { name: /建议/ }));
     expect(screen.queryByText(/结构与规范提醒/)).not.toBeInTheDocument();
     expect(screen.queryByTestId('diag-item-TRAILING_PUNCTUATION_ON_HEADING')).not.toBeInTheDocument();
-    expect(screen.getByTestId('review-fix-fix_0001')).toHaveTextContent('移除标题末尾标点');
+    const fixCard = screen.getByTestId('review-fix-fix_0001');
+    expect(fixCard).toHaveTextContent('移除标题末尾标点');
+
+    // 验证点击建议卡片任意区域时，右侧纸面滚动容器自动将目标段落平滑对齐到卡片同一水平线
+    const scrollContainer = screen.getByTestId('paper-scroll-container');
+    const scrollToSpy = vi.fn();
+    scrollContainer.scrollTo = scrollToSpy;
+    Object.defineProperty(scrollContainer, 'scrollTop', { value: 100, configurable: true });
+    vi.spyOn(scrollContainer, 'getBoundingClientRect').mockReturnValue({
+      top: 100,
+      bottom: 800,
+      height: 700,
+      left: 320,
+      right: 1200,
+      width: 880,
+      x: 320,
+      y: 100,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(fixCard, 'getBoundingClientRect').mockReturnValue({
+      top: 260,
+      bottom: 380,
+      height: 120,
+      left: 16,
+      right: 300,
+      width: 284,
+      x: 16,
+      y: 260,
+      toJSON: () => ({}),
+    });
+    const targetBlock = screen.getByTestId('block-main_title');
+    vi.spyOn(targetBlock, 'getBoundingClientRect').mockReturnValue({
+      top: 660,
+      bottom: 700,
+      height: 40,
+      left: 420,
+      right: 1000,
+      width: 580,
+      x: 420,
+      y: 660,
+      toJSON: () => ({}),
+    });
+
+    await user.click(fixCard);
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 500, behavior: 'smooth' });
 
     await user.click(screen.getByRole('button', { name: '采纳' }));
     await waitFor(() => {

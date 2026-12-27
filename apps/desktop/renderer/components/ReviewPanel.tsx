@@ -75,14 +75,16 @@ export function countPendingSuggestions(blocks: BodyBlock[], reviewFixes: Review
 interface ReviewPanelProps {
   blocks: BodyBlock[];
   reviewFixes: ReviewFix[];
+  activeBlockId: string | null;
   disabled: boolean;
-  onJumpToBlock: (blockId: string) => void;
+  onJumpToBlock: (blockId: string, anchorClientY?: number) => void;
   onHandleFix: (fixId: string, action: 'accept' | 'ignore') => void;
 }
 
 export function ReviewPanel({
   blocks,
   reviewFixes,
+  activeBlockId,
   disabled,
   onJumpToBlock,
   onHandleFix,
@@ -105,13 +107,20 @@ export function ReviewPanel({
       <div className="space-y-2.5">
         {items.map((item) => {
           if (item.kind === 'advisory') {
+            const isSelected = activeBlockId === item.blockId;
             return (
               <button
                 key={item.key}
                 type="button"
                 data-testid={`diag-item-${item.diag.code}`}
-                onClick={() => onJumpToBlock(item.blockId)}
-                className="block w-full rounded border border-[#CBD5E1] bg-[#FAF9F6] p-2.5 text-left hover:border-[#1E293B]"
+                onClick={(e) =>
+                  onJumpToBlock(item.blockId, e.currentTarget.getBoundingClientRect().top)
+                }
+                className={`block w-full rounded border p-2.5 text-left transition-colors ${
+                  isSelected
+                    ? 'border-[#B91C1C] bg-[#B91C1C]/[0.05]'
+                    : 'border-[#CBD5E1] bg-[#FAF9F6] hover:border-[#1E293B]'
+                }`}
               >
                 <div className="text-xs font-medium text-[#B91C1C]">{item.diag.message}</div>
                 <div className="mt-1 truncate text-xs text-[#334155]">{item.excerpt}</div>
@@ -120,20 +129,24 @@ export function ReviewPanel({
           }
 
           const { fix } = item;
+          const isSelected = activeBlockId === fix.blockId;
           return (
             <div
               key={item.key}
               data-testid={`review-fix-${fix.fixId}`}
-              className="rounded border border-[#CBD5E1] bg-white p-2.5 text-xs"
+              onClick={(e) =>
+                onJumpToBlock(fix.blockId, e.currentTarget.getBoundingClientRect().top)
+              }
+              className={`cursor-pointer rounded border p-2.5 text-xs transition-colors ${
+                isSelected
+                  ? 'border-[#B91C1C] bg-[#B91C1C]/[0.04]'
+                  : 'border-[#CBD5E1] bg-white hover:border-[#1E293B]'
+              }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onJumpToBlock(fix.blockId)}
-                  className="font-semibold text-[#1E293B] hover:text-[#B91C1C]"
-                >
+                <span className="font-semibold text-[#1E293B]">
                   {RULE_TITLES[fix.ruleType] ?? '规范建议'}
-                </button>
+                </span>
                 {fix.status === 'accepted' && (
                   <span className="rounded bg-[#1E293B]/10 px-1.5 py-0.5 text-[11px] font-medium text-[#1E293B]">
                     已采纳
@@ -156,7 +169,10 @@ export function ReviewPanel({
                   <button
                     type="button"
                     disabled={disabled}
-                    onClick={() => onHandleFix(fix.fixId, 'ignore')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onHandleFix(fix.fixId, 'ignore');
+                    }}
                     className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs text-[#334155] hover:bg-[#FAF9F6] disabled:opacity-50"
                   >
                     忽略
@@ -164,7 +180,10 @@ export function ReviewPanel({
                   <button
                     type="button"
                     disabled={disabled}
-                    onClick={() => onHandleFix(fix.fixId, 'accept')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onHandleFix(fix.fixId, 'accept');
+                    }}
                     className="min-w-[56px] rounded bg-[#B91C1C] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#991B1B] disabled:opacity-50"
                   >
                     采纳

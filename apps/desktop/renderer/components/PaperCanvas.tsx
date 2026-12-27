@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { paperClassForRole } from '../roles';
+import { computeSignatureRightEm, paperClassForRole } from '../roles';
 import type {
   BlockRole,
   BodyBlock,
@@ -116,8 +116,14 @@ export function PaperCanvas({
   function renderBlock(block: BodyBlock, idx: number) {
     const isActive = block.id === activeBlockId;
     const activeRing = isActive ? 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30' : '';
+    const prevBlock = idx > 0 ? blocks[idx - 1] : undefined;
     const nextBlock = blocks[idx + 1];
-    const nextRole = nextBlock?.kind === 'text' ? nextBlock.role : undefined;
+    const prevText =
+      prevBlock?.kind === 'text' ? { role: prevBlock.role, content: prevBlock.content } : undefined;
+    const nextText =
+      nextBlock?.kind === 'text' ? { role: nextBlock.role, content: nextBlock.content } : undefined;
+    const prevRole = prevText?.role;
+    const nextRole = nextText?.role;
 
     switch (block.kind) {
       case 'text': {
@@ -125,6 +131,14 @@ export function PaperCanvas({
         const hasTrackChange = (block.diagnostics ?? []).some(
           (d) => d.code === 'UNACCEPTED_TRACK_CHANGES',
         );
+        const signatureRightEm = computeSignatureRightEm(
+          block.role,
+          block.content,
+          prevText,
+          nextText,
+        );
+        const signatureStyle =
+          signatureRightEm !== undefined ? { paddingRight: `${signatureRightEm}em` } : undefined;
         return (
           <div
             key={block.id}
@@ -163,7 +177,8 @@ export function PaperCanvas({
                       cancelInlineEdit();
                     }
                   }}
-                  className={`w-full resize-none overflow-hidden rounded border border-[#B91C1C] bg-[#FAF9F6] px-1 text-[#1E293B] focus:outline-none ${paperClassForRole(block.role, nextRole)}`}
+                  style={signatureStyle}
+                  className={`w-full resize-none overflow-hidden rounded border border-[#B91C1C] bg-[#FAF9F6] px-1 text-[#1E293B] focus:outline-none ${paperClassForRole(block.role, nextRole, prevRole)}`}
                 />
                 <div className="mt-0.5 text-right text-[11px] text-[#64748B]">
                   按 Enter 保存修改 · Esc 取消
@@ -172,7 +187,8 @@ export function PaperCanvas({
             ) : (
               <p
                 title="双击可编辑文字"
-                className={`text-[#1E293B] ${paperClassForRole(block.role, nextRole)}`}
+                style={signatureStyle}
+                className={`text-[#1E293B] ${paperClassForRole(block.role, nextRole, prevRole)}`}
               >
                 {renderInlineSpans(block.content, block.spans)}
               </p>

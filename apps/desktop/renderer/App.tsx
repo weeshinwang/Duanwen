@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AttachmentsPanel } from './components/AttachmentsPanel';
 import { ExportModal, type PackageMode } from './components/ExportModal';
 import { LayoutPanel } from './components/LayoutPanel';
@@ -69,6 +69,7 @@ export function App() {
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
+  const paperScrollRef = useRef<HTMLDivElement | null>(null);
 
   const api = window.duanwenApi;
   const ir = history.present;
@@ -608,12 +609,37 @@ export function App() {
     }
   }
 
-  function handleJumpToBlock(blockId: string) {
-    setActiveBlockId(blockId);
+  function scrollBlockIntoAlignedView(blockId: string, anchorClientY?: number) {
     const el = document.querySelector(`[data-block-id="${blockId}"]`);
-    if (el && typeof el.scrollIntoView === 'function') {
+    if (!el) return;
+
+    const container = paperScrollRef.current;
+    if (container && typeof container.scrollTo === 'function') {
+      const containerRect = container.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      if (containerRect.height > 0) {
+        const desiredTop =
+          anchorClientY !== undefined
+            ? Math.max(containerRect.top + 24, Math.min(containerRect.bottom - 80, anchorClientY))
+            : containerRect.top + Math.max(24, (containerRect.height - elRect.height) / 2);
+        const targetTop = Math.max(0, container.scrollTop + (elRect.top - desiredTop));
+        container.scrollTo({ top: targetTop, behavior: 'smooth' });
+        return;
+      }
+    }
+    if (typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
+  }
+
+  function handleJumpToBlock(blockId: string, anchorClientY?: number) {
+    setActiveBlockId(blockId);
+    if (viewMode === 'paginated') {
+      setViewMode('flow');
+      window.requestAnimationFrame(() => scrollBlockIntoAlignedView(blockId, anchorClientY));
+      return;
+    }
+    scrollBlockIntoAlignedView(blockId, anchorClientY);
   }
 
   async function handleSaveProject() {
@@ -935,6 +961,7 @@ export function App() {
               <ReviewPanel
                 blocks={blocks}
                 reviewFixes={reviewFixes}
+                activeBlockId={activeBlockId}
                 disabled={Boolean(busyLabel)}
                 onJumpToBlock={handleJumpToBlock}
                 onHandleFix={(fixId, action) => void handleReviewFix(fixId, action)}
@@ -1009,7 +1036,11 @@ export function App() {
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto py-8 pl-28 pr-8">
+          <div
+            ref={paperScrollRef}
+            data-testid="paper-scroll-container"
+            className="flex-1 overflow-y-auto py-8 pl-28 pr-8"
+          >
             <PaperCanvas
               ir={ir}
               blocks={blocks}

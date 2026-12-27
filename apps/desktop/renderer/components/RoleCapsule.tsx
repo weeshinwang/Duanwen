@@ -9,11 +9,37 @@ interface RoleCapsuleProps {
   onSelectRole: (role: BlockRole) => void;
 }
 
+const MENU_ESTIMATED_WIDTH = 284;
+const MENU_ESTIMATED_HEIGHT = 310;
+
 export function RoleCapsule({ blockId, role, isActive, onSelectRole }: RoleCapsuleProps) {
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<'bottom' | 'top'>('bottom');
+  const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number }>({
+    left: 8,
+    top: 64,
+  });
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  function cancelScheduledClose() {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
+
+  function scheduleClose() {
+    cancelScheduledClose();
+    closeTimerRef.current = window.setTimeout(() => {
+      setOpen(false);
+    }, 140);
+  }
+
+  useEffect(() => {
+    return () => cancelScheduledClose();
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -26,13 +52,35 @@ export function RoleCapsule({ blockId, role, isActive, onSelectRole }: RoleCapsu
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [open]);
 
-  function handleToggle() {
-    if (!open && triggerRef.current) {
+  function computeAndOpen() {
+    cancelScheduledClose();
+    if (triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect();
       const spaceBelow = window.innerHeight - rect.bottom;
-      setPlacement(spaceBelow < 280 ? 'top' : 'bottom');
+      const nextPlacement: 'bottom' | 'top' = spaceBelow < MENU_ESTIMATED_HEIGHT ? 'top' : 'bottom';
+      setPlacement(nextPlacement);
+
+      // 优先在胶囊左侧空白区全部展开；若左侧空间不足则贴近左侧安全边距
+      const idealLeft = rect.left - MENU_ESTIMATED_WIDTH - 6;
+      const clampedLeft = Math.max(8, idealLeft);
+
+      if (nextPlacement === 'top') {
+        setMenuPos({
+          left: clampedLeft,
+          bottom: Math.max(12, window.innerHeight - rect.bottom),
+        });
+      } else {
+        setMenuPos({
+          left: clampedLeft,
+          top: Math.max(60, rect.top - 6),
+        });
+      }
     }
-    setOpen((prev) => !prev);
+    setOpen(true);
+  }
+
+  function handleTriggerClick() {
+    computeAndOpen();
   }
 
   return (
@@ -40,6 +88,8 @@ export function RoleCapsule({ blockId, role, isActive, onSelectRole }: RoleCapsu
       ref={containerRef}
       className="absolute -left-24 top-0.5 flex w-20 justify-end"
       onClick={(e) => e.stopPropagation()}
+      onMouseEnter={computeAndOpen}
+      onMouseLeave={scheduleClose}
     >
       <button
         ref={triggerRef}
@@ -47,7 +97,7 @@ export function RoleCapsule({ blockId, role, isActive, onSelectRole }: RoleCapsu
         data-testid={`role-capsule-${blockId}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={handleToggle}
+        onClick={handleTriggerClick}
         className={`w-[74px] truncate rounded-full border px-2 py-0.5 text-center text-[11px] font-medium transition-colors ${
           isActive || open
             ? 'border-[#B91C1C] bg-[#B91C1C]/10 text-[#B91C1C]'
@@ -62,39 +112,48 @@ export function RoleCapsule({ blockId, role, isActive, onSelectRole }: RoleCapsu
           role="listbox"
           data-testid={`role-menu-${blockId}`}
           data-placement={placement}
-          className={`absolute left-0 z-30 max-h-72 w-44 overflow-y-auto rounded border border-[#CBD5E1] bg-white py-1.5 text-xs ${
-            placement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1'
-          }`}
+          onMouseEnter={cancelScheduledClose}
+          onMouseLeave={scheduleClose}
+          style={{
+            left: `${menuPos.left}px`,
+            ...(menuPos.top !== undefined ? { top: `${menuPos.top}px` } : {}),
+            ...(menuPos.bottom !== undefined ? { bottom: `${menuPos.bottom}px` } : {}),
+          }}
+          className="fixed z-40 w-[284px] rounded border border-[#CBD5E1] bg-white p-2 text-xs"
         >
-          {ROLE_GROUPS.map((group, gIdx) => (
-            <div key={group.id} className={gIdx > 0 ? 'mt-1 border-t border-[#CBD5E1] pt-1' : ''}>
-              <div className="px-2.5 py-1 text-[10px] font-semibold text-[#64748B]">
-                {group.title}
+          <div className="grid grid-cols-2 gap-2">
+            {ROLE_GROUPS.map((group) => (
+              <div key={group.id}>
+                <div className="mb-1 border-b border-[#CBD5E1] px-1.5 pb-1 text-[10px] font-semibold text-[#64748B]">
+                  {group.title}
+                </div>
+                <div className="space-y-0.5">
+                  {group.options.map((opt) => (
+                    <button
+                      key={opt.role}
+                      type="button"
+                      role="option"
+                      aria-selected={opt.role === role}
+                      onClick={() => {
+                        onSelectRole(opt.role);
+                        setOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded px-1.5 py-1 text-left ${
+                        opt.role === role
+                          ? 'bg-[#B91C1C]/10 font-semibold text-[#B91C1C]'
+                          : 'text-[#1E293B] hover:bg-[#FAF9F6]'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {opt.shortcut && (
+                        <span className="font-mono text-[10px] text-[#64748B]">{opt.shortcut}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
               </div>
-              {group.options.map((opt) => (
-                <button
-                  key={opt.role}
-                  type="button"
-                  role="option"
-                  aria-selected={opt.role === role}
-                  onClick={() => {
-                    onSelectRole(opt.role);
-                    setOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between px-2.5 py-1 text-left ${
-                    opt.role === role
-                      ? 'bg-[#B91C1C]/10 font-semibold text-[#B91C1C]'
-                      : 'text-[#1E293B] hover:bg-[#FAF9F6]'
-                  }`}
-                >
-                  <span>{opt.label}</span>
-                  {opt.shortcut && (
-                    <span className="font-mono text-[10px] text-[#64748B]">{opt.shortcut}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
     </div>

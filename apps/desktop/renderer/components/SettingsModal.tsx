@@ -244,7 +244,7 @@ export function SettingsModal({
                   />
                 </div>
                 <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-2">
-                  <span className="text-sm font-semibold text-[#1E293B]">端文（Duanwen）v1.0.1</span>
+                  <span className="text-sm font-semibold text-[#1E293B]">端文（Duanwen）v1.0.2</span>
                   <span className="rounded border border-[#CBD5E1] bg-[#FAF9F6] px-2 py-0.5 text-[11px] text-[#1E293B]">
                     离线公文排版桌面版
                   </span>

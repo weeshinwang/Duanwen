@@ -32,7 +32,7 @@ function indentClass(role: BlockRole): string {
 interface OutlinePanelProps {
   blocks: BodyBlock[];
   activeBlockId: string | null;
-  onJumpToBlock: (blockId: string) => void;
+  onJumpToBlock: (blockId: string, anchorClientY?: number) => void;
 }
 
 export function OutlinePanel({ blocks, activeBlockId, onJumpToBlock }: OutlinePanelProps) {
@@ -57,7 +57,9 @@ export function OutlinePanel({ blocks, activeBlockId, onJumpToBlock }: OutlinePa
             key={h.id}
             type="button"
             data-testid={`outline-item-${h.id}`}
-            onClick={() => onJumpToBlock(h.id)}
+            onClick={(e) =>
+              onJumpToBlock(h.id, e.currentTarget.getBoundingClientRect().top)
+            }
             className={`block w-full truncate rounded px-2 py-1.5 text-left text-xs transition-colors ${indentClass(h.role)} ${
               isActive ? 'bg-[#B91C1C]/10 text-[#B91C1C]' : 'hover:bg-[#FAF9F6]'
             }`}
