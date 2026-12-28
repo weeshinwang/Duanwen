@@ -236,9 +236,7 @@ pub fn ingest_docx_file(
         })
         .collect();
 
-    let classifier = DeterministicClassifier {
-        allow_strip_leading_layout_indent: false,
-    };
+    let classifier = DeterministicClassifier::for_profile(&profile.profile_id, false);
     let mut classified = classifier.classify(&hints);
     let mut id_remap: HashMap<String, String> = HashMap::new();
     let mut classified_iter = classified.blocks.into_iter();

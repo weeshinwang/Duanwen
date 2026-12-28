@@ -269,6 +269,10 @@ export interface DuanwenApi {
     fixId: string,
     action: 'accept' | 'ignore',
   ): Promise<{ ir: OfficialDocumentIR }>;
+  reclassifyDocument?(
+    ir: OfficialDocumentIR,
+    profileId: string,
+  ): Promise<{ ir: OfficialDocumentIR }>;
   saveProject?(ir: OfficialDocumentIR, sessionDir?: string): Promise<{ outputPath: string } | null>;
   openProject?(): Promise<IngestResult | null>;
   autosaveDraft?(ir: OfficialDocumentIR, sessionDir?: string): Promise<{ skipped?: boolean } | null>;

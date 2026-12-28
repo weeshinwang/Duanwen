@@ -245,6 +245,7 @@ fn build_document_xml(
     let total_blocks = ir.body_blocks.len();
     let mut active_num_id: u32 = 1;
     let mut num_counters: [u32; 4] = [0; 4];
+    let mut in_toc_zone = false;
     for (idx, block) in ir.body_blocks.iter().enumerate() {
         let prev_text = idx.checked_sub(1).and_then(|pi| match ir.body_blocks.get(pi) {
             Some(BodyBlock::Text(ptb)) => Some((ptb.role, ptb.content.as_str())),
@@ -255,16 +256,28 @@ fn build_document_xml(
             _ => None,
         });
         match block {
-            BodyBlock::Text(tb) => write_text_paragraph(
-                &mut writer,
-                tb,
-                prev_text,
-                next_text,
-                profile,
-                ir.export_options.emit_native_numbering,
-                active_num_id,
-                &mut num_counters,
-            )?,
+            BodyBlock::Text(tb) => {
+                let is_toc_entry = in_toc_zone && tb.role == BlockRole::Body;
+                if tb.role == BlockRole::DocType
+                    && profile.profile_id == crate::profile::REGULATION_PROFILE_ID
+                    && crate::classifier::is_toc_heading(&tb.content)
+                {
+                    in_toc_zone = true;
+                } else if !is_toc_entry {
+                    in_toc_zone = false;
+                }
+                write_text_paragraph(
+                    &mut writer,
+                    tb,
+                    prev_text,
+                    next_text,
+                    profile,
+                    ir.export_options.emit_native_numbering,
+                    active_num_id,
+                    &mut num_counters,
+                    is_toc_entry,
+                )?
+            }
             BodyBlock::EmbeddedTable(tbl) => {
                 let raw = render_embedded_table(tbl, session_dir)?;
                 writer.get_mut().write_all(raw.as_bytes())?;
@@ -554,6 +567,8 @@ struct ResolvedStyle {
     align: String,
     first_line_chars: u32,
     outline_lvl: Option<u8>,
+    space_before_lines: f64,
+    space_after_lines: f64,
 }
 
 fn resolve_block_style(role: BlockRole, profile: &RegulationProfile) -> ResolvedStyle {
@@ -570,9 +585,16 @@ fn resolve_block_style(role: BlockRole, profile: &RegulationProfile) -> Resolved
                 font: h.font.clone(),
                 half_pt: (h.size_pt * 2.0).round() as u32,
                 bold: h.bold,
-                align: "both".to_string(),
+                align: h
+                    .align
+                    .as_deref()
+                    .map(map_align)
+                    .unwrap_or("both")
+                    .to_string(),
                 first_line_chars: h.first_line_indent_chars,
-                outline_lvl: Some(h.outline_lvl),
+                outline_lvl: h.outline_lvl,
+                space_before_lines: h.space_before_lines.unwrap_or(0.0),
+                space_after_lines: h.space_after_lines.unwrap_or(0.0),
             };
         }
     }
@@ -588,6 +610,7 @@ fn resolve_block_style(role: BlockRole, profile: &RegulationProfile) -> Resolved
         BlockRole::SignatureDate => "signature_date",
         BlockRole::FigureCaption => "figure_caption",
         BlockRole::TableCaption => "table_caption",
+        BlockRole::AttachmentList => "attachment_list",
         BlockRole::NumberedPoint => "numbered_point",
         BlockRole::DashPoint => "dash_point",
         _ => "body",
@@ -604,6 +627,8 @@ fn resolve_block_style(role: BlockRole, profile: &RegulationProfile) -> Resolved
             align: map_align(&t.align).to_string(),
             first_line_chars: t.first_line_indent_chars,
             outline_lvl: None,
+            space_before_lines: 0.0,
+            space_after_lines: 0.0,
         };
     }
 
@@ -614,6 +639,8 @@ fn resolve_block_style(role: BlockRole, profile: &RegulationProfile) -> Resolved
         align: "both".to_string(),
         first_line_chars: 2,
         outline_lvl: None,
+        space_before_lines: 0.0,
+        space_after_lines: 0.0,
     }
 }
 
@@ -688,30 +715,53 @@ fn write_text_paragraph(
     emit_native_numbering: bool,
     active_num_id: u32,
     num_counters: &mut [u32; 4],
+    is_toc_entry: bool,
 ) -> Result<(), ExportError> {
-    let style = resolve_block_style(tb.role, profile);
+    let is_regulation = profile.profile_id == crate::profile::REGULATION_PROFILE_ID;
+    let mut style = resolve_block_style(tb.role, profile);
+
+    // 制度目录条目：章顶格、节缩进 2 字，仿宋_GB2312 三号，条目不空行
+    if is_regulation && is_toc_entry {
+        style.font = "仿宋_GB2312".to_string();
+        style.align = "left".to_string();
+        style.first_line_chars = if crate::classifier::parse_section_marker(&tb.content).is_some() {
+            2
+        } else {
+            0
+        };
+        style.space_before_lines = 0.0;
+        style.space_after_lines = 0.0;
+    }
+
     let line_twips = (profile.page.line_spacing_pt * 20.0).round() as u32;
     let prev_role = prev_text.map(|(r, _)| r);
     let next_role = next_text.map(|(r, _)| r);
+
+    let mut before_twips = (style.space_before_lines * line_twips as f64).round() as u32;
     // 落款区与前文正文之间空一行（不插空字符，以段前距实现）
-    let before_twips = if matches!(tb.role, BlockRole::SignatureOrg | BlockRole::SignatureDate)
+    if matches!(tb.role, BlockRole::SignatureOrg | BlockRole::SignatureDate)
         && !matches!(prev_role, Some(BlockRole::SignatureOrg | BlockRole::SignatureDate))
     {
-        line_twips
-    } else {
-        0
-    };
+        before_twips = before_twips.max(line_twips);
+    }
+    // 制度编写规范：附件说明位于正文下空一行
+    if is_regulation
+        && tb.role == BlockRole::AttachmentList
+        && prev_role != Some(BlockRole::AttachmentList)
+    {
+        before_twips = before_twips.max(line_twips);
+    }
+
+    let mut after_twips = (style.space_after_lines * line_twips as f64).round() as u32;
     // 严格遵守文头空一行规范（不插入空段落字符，以段后距实现）：
-    // 1) 文种（doc_type）下方空一行；2) 文头区最后一行（日期/署名/副标题/主标题）与正文间空一行
-    let after_twips = if tb.role == BlockRole::DocType {
-        line_twips
+    // 1) 文种/“目录”二字下方空一行；2) 文头区最后一行（题注/日期/署名/副标题/主标题）与正文间空一行
+    if tb.role == BlockRole::DocType {
+        after_twips = after_twips.max(line_twips);
     } else if is_header_zone_role(tb.role)
         && next_role.is_some_and(|nr| !is_header_zone_role(nr))
     {
-        line_twips
-    } else {
-        0
-    };
+        after_twips = after_twips.max(line_twips);
+    }
 
     // Optional native w:numPr ONLY when next sequence matches original marker (strictly zero mutation!)
     let (native_ilvl, render_text) = if emit_native_numbering {
@@ -813,19 +863,33 @@ fn write_text_paragraph(
             .map_err(|e| ExportError::Xml(e.to_string()))?;
     }
 
-    // 防止标题孤行与表题跨页分离（与下段同页）
-    if matches!(
-        tb.role,
-        BlockRole::DocType
-            | BlockRole::MainTitle
-            | BlockRole::Subtitle
-            | BlockRole::AuthorOrg
-            | BlockRole::H1
-            | BlockRole::H2
-            | BlockRole::H3
-            | BlockRole::H4
-            | BlockRole::TableCaption
-    ) {
+    // 防止标题孤行与表题跨页分离（与下段同页）；制度模式下项（H3）/目（H4）为正文条款不强制 keepNext
+    let keep_next = if is_regulation {
+        matches!(
+            tb.role,
+            BlockRole::DocType
+                | BlockRole::MainTitle
+                | BlockRole::Subtitle
+                | BlockRole::AuthorOrg
+                | BlockRole::H1
+                | BlockRole::H2
+                | BlockRole::TableCaption
+        )
+    } else {
+        matches!(
+            tb.role,
+            BlockRole::DocType
+                | BlockRole::MainTitle
+                | BlockRole::Subtitle
+                | BlockRole::AuthorOrg
+                | BlockRole::H1
+                | BlockRole::H2
+                | BlockRole::H3
+                | BlockRole::H4
+                | BlockRole::TableCaption
+        )
+    };
+    if keep_next {
         writer
             .write_event(Event::Empty(BytesStart::new("w:keepNext")))
             .map_err(|e| ExportError::Xml(e.to_string()))?;
@@ -836,72 +900,160 @@ fn write_text_paragraph(
         .map_err(|e| ExportError::Xml(e.to_string()))?;
 
     let spans_for_render = if native_ilvl.is_some() { &[][..] } else { &tb.spans[..] };
-    let slices = split_text_by_spans(render_text, spans_for_render, style.bold);
     let sz_str = style.half_pt.to_string();
-    for slice in slices {
-        writer
-            .write_event(Event::Start(BytesStart::new("w:r")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-        writer
-            .write_event(Event::Start(BytesStart::new("w:rPr")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    let force_black = is_regulation;
 
-        let mut fonts = BytesStart::new("w:rFonts");
-        fonts.push_attribute(("w:ascii", profile.latin_font.as_str()));
-        fonts.push_attribute(("w:hAnsi", profile.latin_font.as_str()));
-        fonts.push_attribute(("w:eastAsia", style.font.as_str()));
-        fonts.push_attribute(("w:cs", profile.latin_font.as_str()));
-        writer
-            .write_event(Event::Empty(fonts))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    // 制度编写规范：条号“第X条”使用黑体，条文正文使用仿宋_GB2312（零字符增删，仅切分 Run 字体）
+    let article_prefix_len = if is_regulation && tb.role == BlockRole::NumberedPoint {
+        crate::classifier::parse_article_marker(render_text).map(|(m, _)| m.len())
+    } else {
+        None
+    };
 
-        if slice.bold {
-            writer
-                .write_event(Event::Empty(BytesStart::new("w:b")))
-                .map_err(|e| ExportError::Xml(e.to_string()))?;
+    if let Some(prefix_bytes) = article_prefix_len {
+        let prefix_str = &render_text[..prefix_bytes];
+        let prefix_chars = prefix_str.chars().count();
+        let rest_str = &render_text[prefix_bytes..];
+
+        write_styled_run(
+            writer,
+            prefix_str,
+            "黑体",
+            profile.latin_font.as_str(),
+            sz_str.as_str(),
+            false,
+            None,
+            force_black,
+        )?;
+
+        if !rest_str.is_empty() {
+            let shifted_spans: Vec<crate::ir::InlineSpan> = spans_for_render
+                .iter()
+                .filter_map(|sp| {
+                    if sp.end <= prefix_chars {
+                        None
+                    } else {
+                        Some(crate::ir::InlineSpan {
+                            start: sp.start.saturating_sub(prefix_chars),
+                            end: sp.end.saturating_sub(prefix_chars),
+                            kind: sp.kind.clone(),
+                        })
+                    }
+                })
+                .collect();
+            let slices = split_text_by_spans(rest_str, &shifted_spans, style.bold);
+            for slice in slices {
+                write_styled_run(
+                    writer,
+                    &slice.text,
+                    style.font.as_str(),
+                    profile.latin_font.as_str(),
+                    sz_str.as_str(),
+                    slice.bold,
+                    slice.vert_align,
+                    force_black,
+                )?;
+            }
         }
-        if let Some(va) = slice.vert_align {
-            let mut vert = BytesStart::new("w:vertAlign");
-            vert.push_attribute(("w:val", va));
-            writer
-                .write_event(Event::Empty(vert))
-                .map_err(|e| ExportError::Xml(e.to_string()))?;
+    } else {
+        let slices = split_text_by_spans(render_text, spans_for_render, style.bold);
+        for slice in slices {
+            write_styled_run(
+                writer,
+                &slice.text,
+                style.font.as_str(),
+                profile.latin_font.as_str(),
+                sz_str.as_str(),
+                slice.bold,
+                slice.vert_align,
+                force_black,
+            )?;
         }
-
-        let mut sz = BytesStart::new("w:sz");
-        sz.push_attribute(("w:val", sz_str.as_str()));
-        writer
-            .write_event(Event::Empty(sz))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-        let mut sz_cs = BytesStart::new("w:szCs");
-        sz_cs.push_attribute(("w:val", sz_str.as_str()));
-        writer
-            .write_event(Event::Empty(sz_cs))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-
-        writer
-            .write_event(Event::End(BytesEnd::new("w:rPr")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-
-        let mut t = BytesStart::new("w:t");
-        t.push_attribute(("xml:space", "preserve"));
-        writer
-            .write_event(Event::Start(t))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-        writer
-            .write_event(Event::Text(BytesText::new(&slice.text)))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-        writer
-            .write_event(Event::End(BytesEnd::new("w:t")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
-
-        writer
-            .write_event(Event::End(BytesEnd::new("w:r")))
-            .map_err(|e| ExportError::Xml(e.to_string()))?;
     }
 
     writer
         .write_event(Event::End(BytesEnd::new("w:p")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_styled_run(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    text: &str,
+    cjk_font: &str,
+    latin_font: &str,
+    sz_str: &str,
+    bold: bool,
+    vert_align: Option<&str>,
+    force_black: bool,
+) -> Result<(), ExportError> {
+    writer
+        .write_event(Event::Start(BytesStart::new("w:r")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::Start(BytesStart::new("w:rPr")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    let mut fonts = BytesStart::new("w:rFonts");
+    fonts.push_attribute(("w:ascii", latin_font));
+    fonts.push_attribute(("w:hAnsi", latin_font));
+    fonts.push_attribute(("w:eastAsia", cjk_font));
+    fonts.push_attribute(("w:cs", latin_font));
+    writer
+        .write_event(Event::Empty(fonts))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    if force_black {
+        let mut color = BytesStart::new("w:color");
+        color.push_attribute(("w:val", "000000"));
+        writer
+            .write_event(Event::Empty(color))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
+
+    if bold {
+        writer
+            .write_event(Event::Empty(BytesStart::new("w:b")))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
+    if let Some(va) = vert_align {
+        let mut vert = BytesStart::new("w:vertAlign");
+        vert.push_attribute(("w:val", va));
+        writer
+            .write_event(Event::Empty(vert))
+            .map_err(|e| ExportError::Xml(e.to_string()))?;
+    }
+
+    let mut sz = BytesStart::new("w:sz");
+    sz.push_attribute(("w:val", sz_str));
+    writer
+        .write_event(Event::Empty(sz))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    let mut sz_cs = BytesStart::new("w:szCs");
+    sz_cs.push_attribute(("w:val", sz_str));
+    writer
+        .write_event(Event::Empty(sz_cs))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    writer
+        .write_event(Event::End(BytesEnd::new("w:rPr")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    let mut t = BytesStart::new("w:t");
+    t.push_attribute(("xml:space", "preserve"));
+    writer
+        .write_event(Event::Start(t))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::Text(BytesText::new(text)))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+    writer
+        .write_event(Event::End(BytesEnd::new("w:t")))
+        .map_err(|e| ExportError::Xml(e.to_string()))?;
+
+    writer
+        .write_event(Event::End(BytesEnd::new("w:r")))
         .map_err(|e| ExportError::Xml(e.to_string()))?;
     Ok(())
 }

@@ -71,14 +71,23 @@ pub struct TypographyRule {
     pub first_line_indent_chars: u32,
 }
 
+pub const REGULATION_PROFILE_ID: &str = "regulation-writing-spec";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeadingStyleRule {
     pub font: String,
     pub size_pt: f64,
     pub bold: bool,
-    pub outline_lvl: u8,
+    #[serde(default)]
+    pub outline_lvl: Option<u8>,
     pub first_line_indent_chars: u32,
+    #[serde(default)]
+    pub align: Option<String>,
+    #[serde(default)]
+    pub space_before_lines: Option<f64>,
+    #[serde(default)]
+    pub space_after_lines: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

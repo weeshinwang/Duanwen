@@ -31,12 +31,23 @@ pub trait BlockClassifier: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct DeterministicClassifier {
     pub allow_strip_leading_layout_indent: bool,
+    pub regulation_mode: bool,
 }
 
 impl Default for DeterministicClassifier {
     fn default() -> Self {
         Self {
             allow_strip_leading_layout_indent: true,
+            regulation_mode: false,
+        }
+    }
+}
+
+impl DeterministicClassifier {
+    pub fn for_profile(profile_id: &str, allow_strip_leading_layout_indent: bool) -> Self {
+        Self {
+            allow_strip_leading_layout_indent,
+            regulation_mode: profile_id == crate::profile::REGULATION_PROFILE_ID,
         }
     }
 }
@@ -50,6 +61,13 @@ impl BlockClassifier for DeterministicClassifier {
         let mut text_blocks: Vec<TextBlock> = Vec::with_capacity(hints.len());
         let mut ctx = ClassifierState::new(hints.len());
 
+        // 制度模式预扫描目录区范围：若存在“目录”标题且后续有章/节条目，目录区止于正文章/条起始行之前
+        let toc_entry_range = if self.regulation_mode {
+            detect_regulation_toc_range(hints)
+        } else {
+            None
+        };
+
         for (idx, hint) in hints.iter().enumerate() {
             let content = if self.allow_strip_leading_layout_indent {
                 strip_leading_layout_indent(&hint.raw_text).to_string()
@@ -61,8 +79,12 @@ impl BlockClassifier for DeterministicClassifier {
                 .get(idx + 1)
                 .map(|h| strip_leading_layout_indent(&h.raw_text));
 
-            let (role, numbering, confidence, mut diagnostics) =
-                classify_one(probe, next_probe, idx, hint, &mut ctx);
+            let (role, numbering, confidence, mut diagnostics) = if self.regulation_mode {
+                let in_toc = toc_entry_range.is_some_and(|(s, e)| idx >= s && idx < e);
+                classify_regulation_one(probe, next_probe, idx, hint, &mut ctx, in_toc)
+            } else {
+                classify_one(probe, next_probe, idx, hint, &mut ctx)
+            };
 
             if confidence < 0.75 {
                 diagnostics.push(BlockDiagnostic {
@@ -84,7 +106,11 @@ impl BlockClassifier for DeterministicClassifier {
             });
         }
 
-        let review_fixes = crate::classifier_fixes::run_hierarchy_and_review_checks(&mut text_blocks);
+        let review_fixes = if self.regulation_mode {
+            crate::classifier_fixes::run_regulation_hierarchy_and_review_checks(&mut text_blocks)
+        } else {
+            crate::classifier_fixes::run_hierarchy_and_review_checks(&mut text_blocks)
+        };
         let blocks = text_blocks.into_iter().map(BodyBlock::Text).collect();
         ClassificationOutput {
             blocks,
@@ -301,6 +327,246 @@ fn classify_one(
     (BlockRole::Body, None, 0.90, Vec::new())
 }
 
+/// 判断“目录”标题行（兼容“目录”“目 录”“目　录”）
+pub fn is_toc_heading(s: &str) -> bool {
+    let compact: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '\u{3000}')
+        .collect();
+    compact == "目录"
+}
+
+/// 识别制度章标题前缀：`第一章`、`第十章` 等
+pub fn parse_chapter_marker(s: &str) -> Option<(String, Option<u32>)> {
+    parse_di_unit_marker(s, '章')
+}
+
+/// 识别制度节标题前缀：`第一节`、`第二节` 等
+pub fn parse_section_marker(s: &str) -> Option<(String, Option<u32>)> {
+    parse_di_unit_marker(s, '节')
+}
+
+/// 识别制度条文前缀：`第一条`、`第一百二十条` 等（排除“第一条至第五条”这类引用句）
+pub fn parse_article_marker(s: &str) -> Option<(String, Option<u32>)> {
+    let (marker, seq) = parse_di_unit_marker(s, '条')?;
+    let rest = &s[marker.len()..];
+    if rest.starts_with("至第")
+        || rest.starts_with("、第")
+        || rest.starts_with("和第")
+        || rest.starts_with("或第")
+        || rest.starts_with("规定")
+    {
+        return None;
+    }
+    Some((marker, seq))
+}
+
+fn parse_di_unit_marker(s: &str, unit: char) -> Option<(String, Option<u32>)> {
+    let rest = s.strip_prefix('第')?;
+    let unit_pos = rest.find(unit)?;
+    let num_str = &rest[..unit_pos];
+    if num_str.is_empty() || !num_str.chars().all(is_cn_numeral) {
+        return None;
+    }
+    let num = parse_cn_numeral(num_str)?;
+    let marker = format!("第{num_str}{unit}");
+    Some((marker, Some(num)))
+}
+
+/// 预扫描制度文本中的目录条目区间 `[start, end)`（位于“目录”之后、正文章/条起始行之前）
+fn detect_regulation_toc_range(hints: &[RawParagraphHint]) -> Option<(usize, usize)> {
+    let toc_idx = hints
+        .iter()
+        .position(|h| is_toc_heading(strip_leading_layout_indent(&h.raw_text)))?;
+    let start = toc_idx + 1;
+    let mut end = start;
+    let mut seen_ch1 = false;
+    for (i, h) in hints.iter().enumerate().skip(start) {
+        let p = strip_leading_layout_indent(&h.raw_text);
+        if parse_article_marker(p).is_some() {
+            break;
+        }
+        if let Some((_, seq)) = parse_chapter_marker(p) {
+            if seq == Some(1) && seen_ch1 {
+                break;
+            }
+            if seq == Some(1) {
+                seen_ch1 = true;
+            }
+            end = i + 1;
+            continue;
+        }
+        if parse_section_marker(p).is_some() {
+            end = i + 1;
+            continue;
+        }
+        break;
+    }
+    (end > start).then_some((start, end))
+}
+
+fn classify_regulation_one(
+    probe: &str,
+    next_probe: Option<&str>,
+    idx: usize,
+    hint: &RawParagraphHint,
+    ctx: &mut ClassifierState,
+    in_toc_entries: bool,
+) -> (BlockRole, Option<NumberingMeta>, f32, Vec<BlockDiagnostic>) {
+    let source_format = if hint.has_word_num_pr {
+        NumberingSourceFormat::WordNumPr
+    } else {
+        NumberingSourceFormat::PlainText
+    };
+    let char_len = probe.chars().count();
+    let near_start = idx <= 6 && !ctx.seen_body_or_heading;
+    let near_end = ctx.total >= 3 && idx + 3 >= ctx.total;
+
+    // 1. 附件说明及后续附件条目
+    if is_attachment_header(probe) {
+        ctx.in_attachment_list = true;
+        ctx.seen_body_or_heading = true;
+        return (BlockRole::AttachmentList, None, 0.96, Vec::new());
+    }
+    if ctx.in_attachment_list {
+        if parse_h3_marker(probe).is_some() && char_len <= 60 && !probe.ends_with('。') {
+            return (BlockRole::AttachmentList, None, 0.91, Vec::new());
+        }
+        ctx.in_attachment_list = false;
+    }
+
+    // 2. “目录”二字及目录条目（章顶格、节缩进2字；不计入正文编号与 Word 目录级别）
+    if !ctx.seen_body_or_heading && is_toc_heading(probe) {
+        return (BlockRole::DocType, None, 0.97, Vec::new());
+    }
+    if in_toc_entries {
+        return (BlockRole::Body, None, 0.95, Vec::new());
+    }
+
+    // 3. 文末成文日期与署名单位
+    if near_end && is_cn_date(probe) {
+        return (BlockRole::SignatureDate, None, 0.95, Vec::new());
+    }
+    if near_end
+        && ctx.seen_body_or_heading
+        && next_probe.is_some_and(is_cn_date)
+        && char_len <= 36
+        && !ends_with_sentence_punct(probe)
+        && parse_chapter_marker(probe).is_none()
+        && parse_section_marker(probe).is_none()
+        && parse_article_marker(probe).is_none()
+        && parse_h2_marker(probe).is_none()
+        && parse_h3_marker(probe).is_none()
+    {
+        return (BlockRole::SignatureOrg, None, 0.93, Vec::new());
+    }
+
+    // 4. 图题 / 表题
+    if is_figure_caption(probe) {
+        ctx.seen_body_or_heading = true;
+        return (BlockRole::FigureCaption, None, 0.93, Vec::new());
+    }
+    if is_table_caption(probe) {
+        ctx.seen_body_or_heading = true;
+        return (BlockRole::TableCaption, None, 0.93, Vec::new());
+    }
+
+    // 5. 制度体例核心层级：章 -> H1，节 -> H2，条 -> NumberedPoint，项（一） -> H3，目 1. -> H4
+    if let Some((marker, seq)) = parse_chapter_marker(probe) {
+        ctx.seen_body_or_heading = true;
+        return (
+            BlockRole::H1,
+            Some(NumberingMeta {
+                marker,
+                sequence_index: seq,
+                source_format,
+            }),
+            0.98,
+            Vec::new(),
+        );
+    }
+    if let Some((marker, seq)) = parse_section_marker(probe) {
+        ctx.seen_body_or_heading = true;
+        return (
+            BlockRole::H2,
+            Some(NumberingMeta {
+                marker,
+                sequence_index: seq,
+                source_format,
+            }),
+            0.97,
+            Vec::new(),
+        );
+    }
+    if let Some((marker, seq)) = parse_article_marker(probe) {
+        ctx.seen_body_or_heading = true;
+        return (
+            BlockRole::NumberedPoint,
+            Some(NumberingMeta {
+                marker,
+                sequence_index: seq,
+                source_format,
+            }),
+            0.98,
+            Vec::new(),
+        );
+    }
+
+    // 6. 文首区域：制度名称（主标题）与正下方圆括号题注（审议通过日期、发布文号）
+    if near_start {
+        if !ctx.has_main_title
+            && char_len <= 60
+            && !ends_with_sentence_punct(probe)
+            && !is_postscript(probe)
+        {
+            ctx.has_main_title = true;
+            ctx.main_title_idx = Some(idx);
+            return (BlockRole::MainTitle, None, 0.96, Vec::new());
+        }
+        if ctx.has_main_title
+            && ctx.main_title_idx.is_some_and(|t| idx <= t + 2)
+            && (is_postscript(probe) || probe.starts_with("——") || probe.starts_with('—'))
+            && char_len <= 80
+        {
+            return (BlockRole::Subtitle, None, 0.96, Vec::new());
+        }
+    }
+
+    // 7. 项（一）（二）-> H3（楷体_GB2312、3号、缩进2字、不列入目录）
+    if let Some((marker, seq)) = parse_h2_marker(probe) {
+        ctx.seen_body_or_heading = true;
+        return (
+            BlockRole::H3,
+            Some(NumberingMeta {
+                marker,
+                sequence_index: seq,
+                source_format,
+            }),
+            0.95,
+            Vec::new(),
+        );
+    }
+
+    // 8. 目 1. 2. -> H4（仿宋_GB2312、3号、缩进2字、不列入目录）
+    if let Some((marker, seq)) = parse_h3_marker(probe) {
+        ctx.seen_body_or_heading = true;
+        return (
+            BlockRole::H4,
+            Some(NumberingMeta {
+                marker,
+                sequence_index: seq,
+                source_format,
+            }),
+            0.94,
+            Vec::new(),
+        );
+    }
+
+    // 9. 款 / 正文自然段（不编号）
+    ctx.seen_body_or_heading = true;
+    (BlockRole::Body, None, 0.92, Vec::new())
+}
+
 pub(crate) fn parse_h1_marker(s: &str) -> Option<(String, Option<u32>)> {
     let pos = s.find('、')?;
     let prefix = &s[..pos];
@@ -369,43 +635,94 @@ pub(crate) fn parse_h4_marker(s: &str) -> Option<(String, Option<u32>)> {
 }
 
 pub(crate) fn is_cn_numeral(c: char) -> bool {
-    matches!(c, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十')
+    matches!(
+        c,
+        '零' | '〇' | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百'
+    )
 }
 
-pub(crate) fn parse_cn_numeral(s: &str) -> Option<u32> {
-    match s {
-        "一" => Some(1),
-        "二" => Some(2),
-        "三" => Some(3),
-        "四" => Some(4),
-        "五" => Some(5),
-        "六" => Some(6),
-        "七" => Some(7),
-        "八" => Some(8),
-        "九" => Some(9),
-        "十" => Some(10),
-        "十一" => Some(11),
-        "十二" => Some(12),
+fn cn_digit(c: char) -> Option<u32> {
+    match c {
+        '零' | '〇' => Some(0),
+        '一' => Some(1),
+        '二' => Some(2),
+        '三' => Some(3),
+        '四' => Some(4),
+        '五' => Some(5),
+        '六' => Some(6),
+        '七' => Some(7),
+        '八' => Some(8),
+        '九' => Some(9),
         _ => None,
     }
 }
 
-pub(crate) fn to_cn_numeral(n: u32) -> String {
-    match n {
-        1 => "一".into(),
-        2 => "二".into(),
-        3 => "三".into(),
-        4 => "四".into(),
-        5 => "五".into(),
-        6 => "六".into(),
-        7 => "七".into(),
-        8 => "八".into(),
-        9 => "九".into(),
-        10 => "十".into(),
-        11 => "十一".into(),
-        12 => "十二".into(),
-        _ => n.to_string(),
+/// 解析中文数字（支持 1..=999，如“一”“十二”“三十五”“一百零八”“二百二十”）
+pub(crate) fn parse_cn_numeral(s: &str) -> Option<u32> {
+    if s.is_empty() {
+        return None;
     }
+    let mut total: u32 = 0;
+    let mut current: Option<u32> = None;
+    for c in s.chars() {
+        match c {
+            '百' => {
+                let d = current.take().unwrap_or(1);
+                if d == 0 {
+                    return None;
+                }
+                total += d * 100;
+            }
+            '十' => {
+                let d = current.take().unwrap_or(1);
+                if d == 0 {
+                    return None;
+                }
+                total += d * 10;
+            }
+            '零' | '〇' => {
+                current = Some(0);
+            }
+            _ => {
+                let d = cn_digit(c)?;
+                if current.is_some_and(|v| v > 0) {
+                    return None;
+                }
+                current = Some(d);
+            }
+        }
+    }
+    total += current.unwrap_or(0);
+    (total >= 1).then_some(total)
+}
+
+/// 格式化中文数字（支持 1..=999）
+pub(crate) fn to_cn_numeral(n: u32) -> String {
+    const DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    if n == 0 || n > 999 {
+        return n.to_string();
+    }
+    let hundreds = (n / 100) as usize;
+    let tens = ((n % 100) / 10) as usize;
+    let ones = (n % 10) as usize;
+    let mut out = String::new();
+    if hundreds > 0 {
+        out.push_str(DIGITS[hundreds]);
+        out.push('百');
+        if tens == 0 && ones > 0 {
+            out.push('零');
+        }
+    }
+    if tens > 0 {
+        if !(hundreds == 0 && tens == 1) {
+            out.push_str(DIGITS[tens]);
+        }
+        out.push('十');
+    }
+    if ones > 0 {
+        out.push_str(DIGITS[ones]);
+    }
+    out
 }
 
 fn ends_with_sentence_punct(s: &str) -> bool {

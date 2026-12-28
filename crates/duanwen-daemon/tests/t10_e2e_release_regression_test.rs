@@ -281,8 +281,10 @@ fn real_daemon_binary_host_env_inspect_and_profile_list_smoke() {
 
     let r1: Value = serde_json::from_str(&line1).unwrap();
     let r2: Value = serde_json::from_str(&line2).unwrap();
-    assert_eq!(r1["result"]["presets"].as_array().unwrap().len(), 1);
+    assert_eq!(r1["result"]["presets"].as_array().unwrap().len(), 2);
     assert_eq!(r1["result"]["presets"][0]["profileId"], "gbt-9704-2012");
+    assert_eq!(r1["result"]["presets"][1]["profileId"], "regulation-writing-spec");
+    assert_eq!(r1["result"]["presets"][1]["displayName"], "制度编写规范");
     assert!(r2["error"].is_null(), "env.inspect error: {r2}");
     assert!(r2["result"]["fonts"].is_array());
 }

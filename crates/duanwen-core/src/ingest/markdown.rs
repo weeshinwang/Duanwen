@@ -95,9 +95,7 @@ pub fn ingest_markdown_str(
         })
         .collect();
 
-    let classifier = DeterministicClassifier {
-        allow_strip_leading_layout_indent: false,
-    };
+    let classifier = DeterministicClassifier::for_profile(&profile.profile_id, false);
     let mut classified = classifier.classify(&hints);
 
     for (block, (_, spans, _)) in classified.blocks.iter_mut().zip(parsed_lines.into_iter()) {

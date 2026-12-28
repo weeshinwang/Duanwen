@@ -162,6 +162,10 @@ function registerIpcHandlers(): void {
       daemon.call('doc.apply_review_fix', { ir, fixId, action }),
   );
 
+  ipcMain.handle('duanwen:reclassify-doc', (_event, ir: unknown, profileId: string) =>
+    daemon.call('doc.reclassify', { ir, profileId }),
+  );
+
   ipcMain.handle('duanwen:set-incognito', (_event, enabled: boolean) => {
     incognitoMode = Boolean(enabled);
     if (incognitoMode) {

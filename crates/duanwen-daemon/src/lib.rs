@@ -2,6 +2,7 @@ mod export_attachments;
 pub mod worker;
 
 use duanwen_core::attachments::{inspect_and_stage_attachment, sync_attachment_list_block};
+use duanwen_core::classifier::{BlockClassifier, DeterministicClassifier, RawParagraphHint};
 use duanwen_core::ingest::docx::ingest_docx_file;
 use duanwen_core::ingest::markdown::{ingest_markdown_file, ingest_markdown_str};
 use duanwen_core::ingest::{
@@ -9,7 +10,7 @@ use duanwen_core::ingest::{
     DEFAULT_PROFILE_ID,
 };
 use duanwen_core::integrity::IntegrityReport;
-use duanwen_core::ir::{OfficialDocumentIR, SourceType};
+use duanwen_core::ir::{BodyBlock, OfficialDocumentIR, SourceType};
 use duanwen_core::ooxml::{
     export_docx_guarded_with_attachments, export_docx_guarded_with_profile, ExportError,
 };
@@ -234,6 +235,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
             "profile.list" => self.handle_profile_list(req.id),
             "profile.import" => self.handle_profile_import(req.id, req.params),
             "doc.ingest" => self.handle_doc_ingest(req.id, req.params),
+            "doc.reclassify" => self.handle_doc_reclassify(req.id, req.params),
             "doc.save_snapshot" => self.handle_save_snapshot(req.id, req.params),
             "doc.open_snapshot" => self.handle_open_snapshot(req.id, req.params),
             "doc.apply_review_fix" => self.handle_apply_review_fix(req.id, req.params),
@@ -586,6 +588,73 @@ impl<W: PlatformWorker> DaemonServer<W> {
             ),
             Err(e) => JsonRpcResponse::err(id, -32031, e.to_string(), None),
         }
+    }
+
+    fn handle_doc_reclassify(&self, id: Value, params: Value) -> JsonRpcResponse {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ReclassifyParams {
+            ir: OfficialDocumentIR,
+            profile_id: String,
+        }
+        let parsed: ReclassifyParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        let profile = match self.resolve_profile(&parsed.profile_id) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32001, e, None),
+        };
+        let mut ir = parsed.ir;
+        let text_indices: Vec<usize> = ir
+            .body_blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, b)| matches!(b, BodyBlock::Text(_)).then_some(idx))
+            .collect();
+        let total = text_indices.len();
+        let hints: Vec<RawParagraphHint> = text_indices
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, &blk_idx)| match &ir.body_blocks[blk_idx] {
+                BodyBlock::Text(tb) => Some(RawParagraphHint {
+                    raw_text: tb.content.clone(),
+                    is_bold: false,
+                    is_centered: false,
+                    font_size_half_pt: None,
+                    outline_lvl: None,
+                    has_word_num_pr: false,
+                    index_in_doc: pos,
+                    total_paragraphs: total,
+                }),
+                _ => None,
+            })
+            .collect();
+
+        let classifier = DeterministicClassifier::for_profile(&profile.profile_id, false);
+        let mut classified = classifier.classify(&hints);
+        let mut id_remap: HashMap<String, String> = HashMap::new();
+        for (&blk_idx, next_blk) in text_indices.iter().zip(classified.blocks.into_iter()) {
+            if let (BodyBlock::Text(existing), BodyBlock::Text(reclassified)) =
+                (&mut ir.body_blocks[blk_idx], next_blk)
+            {
+                id_remap.insert(reclassified.id.clone(), existing.id.clone());
+                if !existing.user_confirmed {
+                    existing.role = reclassified.role;
+                    existing.numbering = reclassified.numbering;
+                    existing.confidence = reclassified.confidence;
+                }
+                existing.diagnostics = reclassified.diagnostics;
+            }
+        }
+        for fix in &mut classified.review_fixes {
+            if let Some(real_id) = id_remap.get(&fix.block_id) {
+                fix.block_id = real_id.clone();
+            }
+        }
+        ir.profile_id = profile.profile_id;
+        ir.review_fixes = classified.review_fixes;
+        JsonRpcResponse::ok(id, json!({ "ir": ir }))
     }
 
     fn handle_apply_review_fix(&self, id: Value, params: Value) -> JsonRpcResponse {

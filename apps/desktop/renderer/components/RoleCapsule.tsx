@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ROLE_GROUPS, ROLE_LABELS } from '../roles';
+import { getRoleGroupsForProfile, getRoleLabelForProfile } from '../roles';
 import type { BlockRole } from '../types';
 
 interface RoleCapsuleProps {
   blockId: string;
   role: BlockRole;
+  profileId?: string;
   isActive: boolean;
   onSelectRole: (role: BlockRole) => void;
 }
@@ -12,7 +13,8 @@ interface RoleCapsuleProps {
 const MENU_ESTIMATED_WIDTH = 284;
 const MENU_ESTIMATED_HEIGHT = 310;
 
-export function RoleCapsule({ blockId, role, isActive, onSelectRole }: RoleCapsuleProps) {
+export function RoleCapsule({ blockId, role, profileId, isActive, onSelectRole }: RoleCapsuleProps) {
+  const roleGroups = getRoleGroupsForProfile(profileId);
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<'bottom' | 'top'>('bottom');
   const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number }>({
@@ -104,7 +106,7 @@ export function RoleCapsule({ blockId, role, isActive, onSelectRole }: RoleCapsu
             : 'border-[#CBD5E1] bg-white text-[#334155] hover:border-[#1E293B]'
         }`}
       >
-        {ROLE_LABELS[role] ?? '正文'}
+        {getRoleLabelForProfile(role, profileId)}
       </button>
 
       {open && (
@@ -122,7 +124,7 @@ export function RoleCapsule({ blockId, role, isActive, onSelectRole }: RoleCapsu
           className="fixed z-40 w-[284px] rounded border border-[#CBD5E1] bg-white p-2 text-xs"
         >
           <div className="grid grid-cols-2 gap-2">
-            {ROLE_GROUPS.map((group) => (
+            {roleGroups.map((group) => (
               <div key={group.id}>
                 <div className="mb-1 border-b border-[#CBD5E1] px-1.5 pb-1 text-[10px] font-semibold text-[#64748B]">
                   {group.title}

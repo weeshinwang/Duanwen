@@ -226,7 +226,11 @@ export function SettingsModal({
                     >
                       <span className="font-medium text-[#1E293B]">{p.displayName}</span>
                       <span className="text-[11px] text-[#64748B]">
-                        {p.profileId === 'gbt-9704-2012' ? '内置国标' : '自定义'}
+                        {p.profileId === 'gbt-9704-2012'
+                          ? '内置国标'
+                          : p.profileId === 'regulation-writing-spec'
+                            ? '内置规范'
+                            : '自定义'}
                       </span>
                     </div>
                   ))}

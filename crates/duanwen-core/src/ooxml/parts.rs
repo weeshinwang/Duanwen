@@ -164,16 +164,23 @@ pub fn page_number_footer_xml(profile: &RegulationProfile, align: &str) -> Strin
     let pn = &profile.page_number;
     let half_pt = (pn.size_pt * 2.0).round() as u32;
     let (prefix, suffix) = pn.format.split_once("{n}").unwrap_or(("—", "—"));
+    // GB/T 9704-2012 & 制度编写规范：单页居右空一字、双页居左空一字
+    let ind_xml = match align {
+        "right" => "\n      <w:ind w:rightChars=\"100\"/>",
+        "left" => "\n      <w:ind w:leftChars=\"100\"/>",
+        _ => "",
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:p>
     <w:pPr>
-      <w:jc w:val="{align}"/>
+      <w:jc w:val="{align}"/>{ind_xml}
     </w:pPr>
     <w:r>
       <w:rPr>
         <w:rFonts w:ascii="{latin}" w:hAnsi="{latin}" w:eastAsia="{font}" w:cs="{latin}"/>
+        <w:color w:val="000000"/>
         <w:sz w:val="{half_pt}"/>
         <w:szCs w:val="{half_pt}"/>
       </w:rPr>
@@ -191,6 +198,7 @@ pub fn page_number_footer_xml(profile: &RegulationProfile, align: &str) -> Strin
     <w:r>
       <w:rPr>
         <w:rFonts w:ascii="{latin}" w:hAnsi="{latin}" w:eastAsia="{font}" w:cs="{latin}"/>
+        <w:color w:val="000000"/>
         <w:sz w:val="{half_pt}"/>
         <w:szCs w:val="{half_pt}"/>
       </w:rPr>
@@ -202,6 +210,7 @@ pub fn page_number_footer_xml(profile: &RegulationProfile, align: &str) -> Strin
     <w:r>
       <w:rPr>
         <w:rFonts w:ascii="{latin}" w:hAnsi="{latin}" w:eastAsia="{font}" w:cs="{latin}"/>
+        <w:color w:val="000000"/>
         <w:sz w:val="{half_pt}"/>
         <w:szCs w:val="{half_pt}"/>
       </w:rPr>

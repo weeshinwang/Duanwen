@@ -158,6 +158,183 @@
         "format": "— {n} —",
         "mirrorOddEvenOuter": true
       }
+    },
+    {
+      "profileId": "regulation-writing-spec",
+      "displayName": "制度编写规范",
+      "page": {
+        "size": "A4",
+        "marginsCm": {
+          "top": 3.7,
+          "bottom": 3.5,
+          "left": 2.8,
+          "right": 2.6
+        },
+        "footerDistanceCm": 2.8,
+        "layoutGridMode": "strictDocGrid",
+        "linesPerPage": 22,
+        "charsPerLine": 28,
+        "lineSpacingPt": 29.0
+      },
+      "requiredFonts": [
+        "方正小标宋简体",
+        "仿宋_GB2312",
+        "楷体_GB2312",
+        "黑体",
+        "宋体"
+      ],
+      "latinFont": "Times New Roman",
+      "typography": {
+        "doc_type": {
+          "font": "黑体",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "main_title": {
+          "font": "方正小标宋简体",
+          "sizePt": 22,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "subtitle": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "author_org": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "doc_date_header": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "addressee": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "left",
+          "firstLineIndentChars": 0
+        },
+        "signature_org": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "right",
+          "firstLineIndentChars": 0
+        },
+        "signature_date": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "right",
+          "firstLineIndentChars": 0
+        },
+        "figure_caption": {
+          "font": "楷体_GB2312",
+          "sizePt": 12,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "table_caption": {
+          "font": "黑体",
+          "sizePt": 12,
+          "bold": false,
+          "align": "center",
+          "firstLineIndentChars": 0
+        },
+        "attachment_list": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        },
+        "body": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        },
+        "numbered_point": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        },
+        "dash_point": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "align": "justify",
+          "firstLineIndentChars": 2
+        }
+      },
+      "headingStyles": {
+        "h1": {
+          "font": "黑体",
+          "sizePt": 16,
+          "bold": false,
+          "outlineLvl": 0,
+          "firstLineIndentChars": 0,
+          "align": "center",
+          "spaceBeforeLines": 1.0,
+          "spaceAfterLines": 0.0
+        },
+        "h2": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "outlineLvl": 1,
+          "firstLineIndentChars": 0,
+          "align": "center",
+          "spaceBeforeLines": 0.5,
+          "spaceAfterLines": 0.5
+        },
+        "h3": {
+          "font": "楷体_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "outlineLvl": null,
+          "firstLineIndentChars": 2,
+          "align": "both",
+          "spaceBeforeLines": 0.0,
+          "spaceAfterLines": 0.0
+        },
+        "h4": {
+          "font": "仿宋_GB2312",
+          "sizePt": 16,
+          "bold": false,
+          "outlineLvl": null,
+          "firstLineIndentChars": 2,
+          "align": "both",
+          "spaceBeforeLines": 0.0,
+          "spaceAfterLines": 0.0
+        }
+      },
+      "headerBlockDefaultEnabled": false,
+      "footerStampDefaultEnabled": false,
+      "landscapePageNumberMode": "gbt_rotated_90_margin",
+      "pageNumber": {
+        "font": "宋体",
+        "sizePt": 14,
+        "format": "— {n} —",
+        "mirrorOddEvenOuter": true
+      }
     }
   ]
 }

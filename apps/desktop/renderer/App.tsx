@@ -38,6 +38,12 @@ const DEFAULT_PROFILES: ProfileSummary[] = [
     headerBlockDefaultEnabled: true,
     footerStampDefaultEnabled: true,
   },
+  {
+    profileId: 'regulation-writing-spec',
+    displayName: '制度编写规范',
+    headerBlockDefaultEnabled: false,
+    footerStampDefaultEnabled: false,
+  },
 ];
 
 type LeftTab = 'outline' | 'review' | 'layout' | 'attachments';
@@ -189,11 +195,20 @@ export function App() {
   const handleChangeProfile = useCallback(
     (profileId: string) => {
       setDefaultProfileId(profileId);
-      if (ir) {
-        commitIrChange({ ...ir, profileId });
+      if (!ir) return;
+      commitIrChange({ ...ir, profileId });
+      if (api?.reclassifyDocument) {
+        void api
+          .reclassifyDocument(ir, profileId)
+          .then((res) => {
+            if (res?.ir) {
+              commitIrChange(res.ir);
+            }
+          })
+          .catch(() => {});
       }
     },
-    [ir, commitIrChange],
+    [ir, api, commitIrChange],
   );
 
   const handleImportProfile = useCallback(async () => {
@@ -962,6 +977,7 @@ export function App() {
               <OutlinePanel
                 blocks={blocks}
                 activeBlockId={activeBlockId}
+                profileId={activeProfileId}
                 onJumpToBlock={handleJumpToBlock}
               />
             )}

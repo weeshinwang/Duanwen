@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { computeSignatureRightEm, paperClassForRole } from '../roles';
+import {
+  computeSignatureRightEm,
+  isRegulationTocHeading,
+  paperClassForRole,
+  REGULATION_PROFILE_ID,
+  splitRegulationArticlePrefix,
+} from '../roles';
 import type {
   BlockRole,
   BodyBlock,
@@ -49,6 +55,33 @@ function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNo
   return nodes;
 }
 
+function renderRegulationTextContent(
+  block: TextBlock,
+  profileId?: string,
+): React.ReactNode {
+  if (profileId === REGULATION_PROFILE_ID && block.role === 'numbered_point') {
+    const split = splitRegulationArticlePrefix(block.content);
+    if (split) {
+      const [marker, rest] = split;
+      const prefixChars = Array.from(marker).length;
+      const shiftedSpans = (block.spans ?? [])
+        .filter((sp) => sp.end > prefixChars)
+        .map((sp) => ({
+          ...sp,
+          start: Math.max(0, sp.start - prefixChars),
+          end: Math.max(0, sp.end - prefixChars),
+        }));
+      return (
+        <>
+          <span className="paper-article-marker">{marker}</span>
+          {renderInlineSpans(rest, shiftedSpans)}
+        </>
+      );
+    }
+  }
+  return renderInlineSpans(block.content, block.spans);
+}
+
 interface PaperCanvasProps {
   ir: OfficialDocumentIR | null;
   blocks: BodyBlock[];
@@ -85,6 +118,26 @@ export function PaperCanvas({
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const profileId = ir?.profileId;
+
+  const tocEntryIndices = new Set<number>();
+  if (profileId === REGULATION_PROFILE_ID) {
+    let inToc = false;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.kind !== 'text') {
+        inToc = false;
+        continue;
+      }
+      if (b.role === 'doc_type' && isRegulationTocHeading(b.content)) {
+        inToc = true;
+      } else if (inToc && b.role === 'body') {
+        tocEntryIndices.add(i);
+      } else {
+        inToc = false;
+      }
+    }
+  }
 
   useEffect(() => {
     if (editingBlockId && editorRef.current) {
@@ -128,6 +181,7 @@ export function PaperCanvas({
     switch (block.kind) {
       case 'text': {
         const isEditing = editingBlockId === block.id;
+        const isTocEntry = tocEntryIndices.has(idx);
         const hasTrackChange = (block.diagnostics ?? []).some(
           (d) => d.code === 'UNACCEPTED_TRACK_CHANGES',
         );
@@ -139,6 +193,14 @@ export function PaperCanvas({
         );
         const signatureStyle =
           signatureRightEm !== undefined ? { paddingRight: `${signatureRightEm}em` } : undefined;
+        const paperCls = paperClassForRole(
+          block.role,
+          nextRole,
+          prevRole,
+          profileId,
+          isTocEntry,
+          block.content,
+        );
         return (
           <div
             key={block.id}
@@ -151,6 +213,7 @@ export function PaperCanvas({
             <RoleCapsule
               blockId={block.id}
               role={block.role}
+              profileId={profileId}
               isActive={isActive}
               onSelectRole={(nextRoleVal) => onRoleChange(block.id, nextRoleVal)}
             />
@@ -178,7 +241,7 @@ export function PaperCanvas({
                     }
                   }}
                   style={signatureStyle}
-                  className={`w-full resize-none overflow-hidden rounded border border-[#B91C1C] bg-[#FAF9F6] px-1 text-[#1E293B] focus:outline-none ${paperClassForRole(block.role, nextRole, prevRole)}`}
+                  className={`w-full resize-none overflow-hidden rounded border border-[#B91C1C] bg-[#FAF9F6] px-1 text-[#1E293B] focus:outline-none ${paperCls}`}
                 />
                 <div className="mt-0.5 text-right text-[11px] text-[#64748B]">
                   按 Enter 保存修改 · Esc 取消
@@ -188,9 +251,9 @@ export function PaperCanvas({
               <p
                 title="双击可编辑文字"
                 style={signatureStyle}
-                className={`text-[#1E293B] ${paperClassForRole(block.role, nextRole, prevRole)}`}
+                className={`text-[#1E293B] ${paperCls}`}
               >
-                {renderInlineSpans(block.content, block.spans)}
+                {renderRegulationTextContent(block, profileId)}
               </p>
             )}
             {hasTrackChange && (

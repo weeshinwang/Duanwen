@@ -1,4 +1,5 @@
 import React from 'react';
+import { REGULATION_PROFILE_ID } from '../roles';
 import type { BlockRole, BodyBlock, TextBlock } from '../types';
 
 const OUTLINE_ROLES: Set<BlockRole> = new Set([
@@ -9,6 +10,9 @@ const OUTLINE_ROLES: Set<BlockRole> = new Set([
   'h3',
   'h4',
 ]);
+
+// 制度编写规范：目录只列章（h1）、节（h2）及制度名称，条、款、项、目不列入目录
+const REGULATION_OUTLINE_ROLES: Set<BlockRole> = new Set(['main_title', 'h1', 'h2']);
 
 function indentClass(role: BlockRole): string {
   switch (role) {
@@ -32,12 +36,20 @@ function indentClass(role: BlockRole): string {
 interface OutlinePanelProps {
   blocks: BodyBlock[];
   activeBlockId: string | null;
+  profileId?: string;
   onJumpToBlock: (blockId: string, anchorClientY?: number) => void;
 }
 
-export function OutlinePanel({ blocks, activeBlockId, onJumpToBlock }: OutlinePanelProps) {
+export function OutlinePanel({
+  blocks,
+  activeBlockId,
+  profileId,
+  onJumpToBlock,
+}: OutlinePanelProps) {
+  const allowedRoles =
+    profileId === REGULATION_PROFILE_ID ? REGULATION_OUTLINE_ROLES : OUTLINE_ROLES;
   const headings = blocks.filter(
-    (b): b is TextBlock => b.kind === 'text' && OUTLINE_ROLES.has(b.role),
+    (b): b is TextBlock => b.kind === 'text' && allowedRoles.has(b.role),
   );
 
   if (headings.length === 0) {

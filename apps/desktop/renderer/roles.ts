@@ -1,5 +1,7 @@
 import type { BlockRole } from './types';
 
+export const REGULATION_PROFILE_ID = 'regulation-writing-spec';
+
 export interface RoleOption {
   role: BlockRole;
   label: string;
@@ -46,6 +48,40 @@ export const ROLE_GROUPS: RoleGroup[] = [
   },
 ];
 
+export const REGULATION_ROLE_GROUPS: RoleGroup[] = [
+  {
+    id: 'frequent',
+    title: '制度层级与条文',
+    options: [
+      { role: 'body', label: '款/正文', shortcut: '0' },
+      { role: 'h1', label: '章标题', shortcut: '1' },
+      { role: 'h2', label: '节标题', shortcut: '2' },
+      { role: 'numbered_point', label: '条文' },
+      { role: 'h3', label: '项（一）', shortcut: '3' },
+      { role: 'h4', label: '目 1.', shortcut: '4' },
+      { role: 'dash_point', label: '条目要点' },
+      { role: 'attachment_list', label: '附件说明' },
+      { role: 'figure_caption', label: '图题' },
+      { role: 'table_caption', label: '表题' },
+    ],
+  },
+  {
+    id: 'header_footer',
+    title: '标题、目录与文尾',
+    options: [
+      { role: 'main_title', label: '制度名称', shortcut: 'T' },
+      { role: 'subtitle', label: '题注' },
+      { role: 'doc_type', label: '目录标题' },
+      { role: 'author_org', label: '发布机关' },
+      { role: 'doc_date_header', label: '发布日期' },
+      { role: 'addressee', label: '顶格项' },
+      { role: 'signature_org', label: '署名单位' },
+      { role: 'signature_date', label: '成文日期' },
+      { role: 'postscript', label: '附注' },
+    ],
+  },
+];
+
 export const ROLE_LABELS: Record<BlockRole, string> = ROLE_GROUPS.flatMap(
   (g) => g.options,
 ).reduce(
@@ -55,6 +91,43 @@ export const ROLE_LABELS: Record<BlockRole, string> = ROLE_GROUPS.flatMap(
   },
   {} as Record<BlockRole, string>,
 );
+
+export const REGULATION_ROLE_LABELS: Record<BlockRole, string> = REGULATION_ROLE_GROUPS.flatMap(
+  (g) => g.options,
+).reduce(
+  (acc, opt) => {
+    acc[opt.role] = opt.label;
+    return acc;
+  },
+  {} as Record<BlockRole, string>,
+);
+
+export function getRoleGroupsForProfile(profileId?: string): RoleGroup[] {
+  return profileId === REGULATION_PROFILE_ID ? REGULATION_ROLE_GROUPS : ROLE_GROUPS;
+}
+
+export function getRoleLabelForProfile(role: BlockRole, profileId?: string): string {
+  const map = profileId === REGULATION_PROFILE_ID ? REGULATION_ROLE_LABELS : ROLE_LABELS;
+  return map[role] ?? '正文';
+}
+
+export function isRegulationTocHeading(content: string): boolean {
+  return content.replace(/[\s\u3000]+/g, '') === '目录';
+}
+
+export function isRegulationSectionLine(content: string): boolean {
+  return /^第[零〇一二三四五六七八九十百]+节/.test(content.trimStart());
+}
+
+/** 切分制度条号“第X条”前缀用于黑体渲染，不改动任何字符 */
+export function splitRegulationArticlePrefix(content: string): [string, string] | null {
+  const m = /^(第[零〇一二三四五六七八九十百]+条)(.*)$/s.exec(content);
+  if (!m) return null;
+  if (/^(?:至第|、第|和第|或第|规定)/.test(m[2])) {
+    return null;
+  }
+  return [m[1], m[2]];
+}
 
 export function visualCharWidth(text: string): number {
   let width = 0;
@@ -98,7 +171,11 @@ export function paperClassForRole(
   role: BlockRole,
   nextRole?: BlockRole,
   prevRole?: BlockRole,
+  profileId?: string,
+  isTocEntry = false,
+  content = '',
 ): string {
+  const isReg = profileId === REGULATION_PROFILE_ID;
   const isHeaderZone = (r?: BlockRole) =>
     r === 'main_title' || r === 'subtitle' || r === 'author_org' || r === 'doc_date_header';
   const headerTailGap =
@@ -109,6 +186,45 @@ export function paperClassForRole(
     prevRole !== 'signature_date'
       ? ' mt-7'
       : '';
+
+  if (isReg) {
+    if (isTocEntry && role === 'body') {
+      return isRegulationSectionLine(content)
+        ? 'paper-body text-left'
+        : 'paper-body text-left !indent-0';
+    }
+    switch (role) {
+      case 'doc_type':
+        return 'paper-h1 text-center !indent-0 mb-7';
+      case 'main_title':
+        return `paper-main-title${headerTailGap}`;
+      case 'subtitle':
+      case 'author_org':
+      case 'doc_date_header':
+        return `paper-h2 text-center !indent-0 !font-normal${headerTailGap}`;
+      case 'h1':
+        return 'paper-h1 text-center !indent-0 mt-7';
+      case 'h2':
+        return 'paper-h2 text-center !indent-0 !font-normal my-3.5';
+      case 'h3':
+        return 'paper-h2 !font-normal text-justify';
+      case 'h4':
+        return 'paper-body';
+      case 'attachment_list':
+        return prevRole !== 'attachment_list' ? 'paper-body mt-7' : 'paper-body';
+      case 'addressee':
+        return 'paper-body !indent-0';
+      case 'figure_caption':
+        return 'paper-h2 text-center !indent-0 !font-normal text-sm';
+      case 'table_caption':
+        return 'paper-h1 text-center !indent-0 text-sm';
+      case 'signature_org':
+      case 'signature_date':
+        return `paper-body text-right !indent-0${signatureTopGap}`;
+      default:
+        return 'paper-body';
+    }
+  }
 
   switch (role) {
     case 'doc_type':

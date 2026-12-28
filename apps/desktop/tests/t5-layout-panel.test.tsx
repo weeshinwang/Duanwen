@@ -76,14 +76,15 @@ describe('T5 版式栏：双规范预设切换、红头版头模板与可移动�
     window.duanwenApi = mockApi;
   });
 
-  it('启动即展示唯一内置国标预设，并支持红头模板与可移动版记带入新建文档及导出', async () => {
+  it('启动即展示内置规范预设（含 GB/T 9704-2012 与制度编写规范），并支持红头模板与可移动版记带入新建文档及导出', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // 启动时左侧「版式」栏即已展示唯一内置规范（无需先导入文档）
+    // 启动时左侧「版式」栏即已展示 2 个内置规范（无需先导入文档）
     const profileSelect = screen.getByLabelText('规范预设') as HTMLSelectElement;
-    expect(profileSelect.options.length).toBe(1);
+    expect(profileSelect.options.length).toBe(2);
     expect(profileSelect.value).toBe('gbt-9704-2012');
+    expect(Array.from(profileSelect.options).map((o) => o.text)).toContain('制度编写规范');
 
     // 先启用红头并存为可复用模板，打开文档后应立即带入生效
     await user.click(screen.getByLabelText('启用红头版头'));
@@ -121,5 +122,88 @@ describe('T5 版式栏：双规范预设切换、红头版头模板与可移动�
     expect(exportedIr.headerBlock?.enabled).toBe(true);
     expect(exportedIr.bodyBlocks[2].kind).toBe('footer_stamp');
     expect(exportedIr.bodyBlocks[3].id).toBe('blk_0003');
+  });
+
+  it('选择「制度编写规范」后支持黑体条号预览，且大纲目录仅列出制度名称与章、节', async () => {
+    const regulationIr: OfficialDocumentIR = {
+      schemaVersion: '1.2.0',
+      docId: '00000000-0000-4000-8000-000000000066',
+      profileId: 'regulation-writing-spec',
+      sourceFingerprint: { visibleCharSha256: 'hash66', visibleCharCount: 40 },
+      userExplicitEditsCount: 0,
+      headerBlock: { enabled: false },
+      bodyBlocks: [
+        {
+          id: 'blk_0001',
+          kind: 'text',
+          role: 'main_title',
+          content: '制度编写管理办法',
+          confidence: 0.96,
+          userConfirmed: false,
+        },
+        {
+          id: 'blk_0002',
+          kind: 'text',
+          role: 'h1',
+          content: '第一章　总　则',
+          confidence: 0.98,
+          userConfirmed: false,
+        },
+        {
+          id: 'blk_0003',
+          kind: 'text',
+          role: 'numbered_point',
+          content: '第一条　为规范制度编写工作，制定本办法。',
+          confidence: 0.98,
+          userConfirmed: false,
+        },
+        {
+          id: 'blk_0004',
+          kind: 'text',
+          role: 'h3',
+          content: '（一）负责制度起草与合规审查；',
+          confidence: 0.95,
+          userConfirmed: false,
+        },
+      ],
+      reviewFixes: [],
+      exportOptions: {
+        packageMode: 'merged_single_doc',
+        emitNativeNumbering: false,
+        generatePdf: false,
+        comEnginePriority: 'wps_first',
+      },
+    };
+    mockApi.ingestFile = vi.fn().mockResolvedValue({ ir: regulationIr });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    const profileSelect = screen.getByLabelText('规范预设') as HTMLSelectElement;
+    await user.selectOptions(profileSelect, 'regulation-writing-spec');
+    expect(profileSelect.value).toBe('regulation-writing-spec');
+
+    await user.click(screen.getByRole('button', { name: '打开' }));
+    await waitFor(() => {
+      expect(mockApi.ingestFile).toHaveBeenCalledWith(
+        'C:\\docs\\notice.txt',
+        true,
+        'wps_first',
+        'regulation-writing-spec',
+      );
+    });
+
+    // 条号「第一条」以黑体 span 单独渲染，角色胶囊展示「章标题」「条文」「项（一）」
+    const articleMarker = document.querySelector('.paper-article-marker');
+    expect(articleMarker?.textContent).toBe('第一条');
+    expect(screen.getByTestId('role-capsule-blk_0002')).toHaveTextContent('章标题');
+    expect(screen.getByTestId('role-capsule-blk_0003')).toHaveTextContent('条文');
+    expect(screen.getByTestId('role-capsule-blk_0004')).toHaveTextContent('项（一）');
+
+    // 大纲仅显示制度名称与章标题，项（h3）与条（numbered_point）不列入目录
+    expect(screen.getByTestId('outline-item-blk_0001')).toBeInTheDocument();
+    expect(screen.getByTestId('outline-item-blk_0002')).toBeInTheDocument();
+    expect(screen.queryByTestId('outline-item-blk_0003')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('outline-item-blk_0004')).not.toBeInTheDocument();
   });
 });

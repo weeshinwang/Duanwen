@@ -138,9 +138,10 @@ pub fn ingest_plain_text(
         })
         .collect();
 
-    let classifier = DeterministicClassifier {
-        allow_strip_leading_layout_indent: options.allow_strip_leading_layout_indent,
-    };
+    let classifier = DeterministicClassifier::for_profile(
+        &profile.profile_id,
+        options.allow_strip_leading_layout_indent,
+    );
     let classified = classifier.classify(&hints);
 
     let now = utc_timestamp_rfc3339();

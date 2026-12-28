@@ -48,4 +48,9 @@
     text-indent: 2em;
     text-align: justify;
   }
+
+  .paper-article-marker {
+    font-family: "黑体", "SimHei", sans-serif;
+    font-weight: 400;
+  }
 }

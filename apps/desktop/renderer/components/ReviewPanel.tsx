@@ -5,9 +5,15 @@ const RULE_TITLES: Record<string, string> = {
   halfwidth_to_fullwidth_parens: '半角括号转全角',
   doc_year_brackets: '发文字号六角括号',
   strip_heading_trailing_punct: '移除标题末尾标点',
+  strip_attachment_trailing_punct: '移除附件名末尾标点',
   merge_hard_wrap_line: '合并误断行段落',
   split_heading_and_body: '拆分标题与正文',
-  renumber_sequence: '调整标题序号',
+  renumber_sequence: '调整层级序号',
+  regulation_chapter_spacing: '规范章标题全角空格',
+  regulation_section_spacing: '规范节标题全角空格',
+  regulation_article_spacing: '规范条号后空一字',
+  regulation_item_marker: '移除项序号后顿号',
+  regulation_date_leading_zero: '去除日期月日虚位零',
 };
 
 const DIAG_COVERED_BY_FIX_RULE: Record<string, string> = {
