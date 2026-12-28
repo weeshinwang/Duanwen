@@ -130,7 +130,7 @@ describe('T9 Attachments panel & delivery package mode seam', () => {
       expect.objectContaining({
         exportOptions: expect.objectContaining({ packageMode: 'main_doc_plus_zip' }),
       }),
-      undefined,
+      '关于报送年度预算的通知_端文排版.docx',
       '/tmp/s1',
     );
   });

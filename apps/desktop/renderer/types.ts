@@ -157,12 +157,20 @@ export interface AttachmentItem {
   landscapePageNumberMode: 'profile_default' | 'gbt_rotated_90_margin' | 'standard_bottom_outer';
 }
 
+export interface DocumentMetadata {
+  sourceType?: 'docx' | 'doc_converted' | 'txt' | 'md' | 'clipboard' | string;
+  originalFileName?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface OfficialDocumentIR {
   schemaVersion: string;
   docId: string;
   profileId: string;
   sourceFingerprint: SourceFingerprint;
   userExplicitEditsCount: number;
+  metadata?: DocumentMetadata;
   headerBlock?: HeaderBlock;
   bodyBlocks: BodyBlock[];
   attachments?: AttachmentItem[];

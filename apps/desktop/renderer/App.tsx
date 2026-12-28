@@ -6,6 +6,7 @@ import { OutlinePanel } from './components/OutlinePanel';
 import { PaperCanvas } from './components/PaperCanvas';
 import { countPendingSuggestions, ReviewPanel } from './components/ReviewPanel';
 import { SettingsModal, type SettingsSection } from './components/SettingsModal';
+import { buildDefaultExportFileName } from './exportFileName';
 import {
   EMPTY_HISTORY,
   mergeWithPreviousTextBlock,
@@ -759,7 +760,8 @@ export function App() {
     setExportModalOpen(false);
     setBusyLabel('正在排版并校验内容完整性…');
     try {
-      const res = await api.exportDocx(ir, undefined, sessionDir);
+      const defaultFileName = buildDefaultExportFileName(ir);
+      const res = await api.exportDocx(ir, defaultFileName, sessionDir);
       if (!res) {
         setStatusTone('idle');
         setStatusMessage('已取消导出');

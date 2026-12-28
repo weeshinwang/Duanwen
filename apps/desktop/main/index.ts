@@ -280,7 +280,7 @@ function registerIpcHandlers(): void {
     async (_event, ir: unknown, defaultFileName?: string, sessionDir?: string) => {
       const res = await dialog.showSaveDialog({
         title: '导出排版成品',
-        defaultPath: defaultFileName || '端文公文成品.docx',
+        defaultPath: defaultFileName || '未命名文档_端文排版.docx',
         filters: [{ name: 'Word 文档', extensions: ['docx'] }],
       });
       if (res.canceled || !res.filePath) {
