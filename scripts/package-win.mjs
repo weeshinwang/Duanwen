@@ -36,6 +36,5 @@ runPnpm([
   '--win',
   '--config',
   'electron-builder.yml',
-  `-c.win.artifactName=Duanwen-${buildTag}-Portable.zip`,
   `-c.nsis.artifactName=Duanwen-${buildTag}-Setup.exe`,
 ]);

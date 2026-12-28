@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build-windows:
-    name: Windows x64 (NSIS Setup + Portable ZIP)
+    name: Windows x64 (NSIS Setup)
     runs-on: windows-latest
 
     steps:
@@ -45,7 +45,7 @@ jobs:
         id: meta
         shell: pwsh
         env:
-          GITHUB_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DUANWEN_COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $tag = (node scripts/resolve-build-tag.mjs).Trim()
           if (-not $tag) { throw "Failed to resolve build tag" }
@@ -86,7 +86,7 @@ jobs:
           pnpm run typecheck
           pnpm test
 
-      - name: Package Windows installer and portable ZIP
+      - name: Package Windows NSIS installer
         working-directory: apps/desktop
         shell: pwsh
         env:
@@ -106,14 +106,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Upload Windows Portable ZIP artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Duanwen-${{ steps.meta.outputs.tag }}-Portable-win-x64
-          path: apps/desktop/release/Duanwen-${{ steps.meta.outputs.tag }}-Portable.zip
-          retention-days: 30
-          if-no-files-found: error
-
       - name: Publish GitHub Release on version tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -122,11 +114,10 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $setup = "apps/desktop/release/Duanwen-${{ steps.meta.outputs.tag }}-Setup.exe"
-          $portable = "apps/desktop/release/Duanwen-${{ steps.meta.outputs.tag }}-Portable.zip"
           if (gh release view $tag 2>$null) {
-            gh release upload $tag $setup $portable --clobber
+            gh release upload $tag $setup --clobber
           } else {
-            gh release create $tag $setup $portable `
+            gh release create $tag $setup `
               --title "Duanwen $tag" `
               --generate-notes
           }

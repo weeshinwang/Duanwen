@@ -29,7 +29,7 @@ function assert(cond, msg) {
   }
 }
 
-// 1. Audit electron-builder.yml admin-free Per-User & Portable targets
+// 1. Audit electron-builder.yml admin-free Per-User NSIS target
 const builderCfg = fs.readFileSync(path.join(desktopDir, 'electron-builder.yml'), 'utf8');
 assert(builderCfg.includes('perMachine: false'), 'NSIS must set perMachine: false');
 assert(builderCfg.includes('allowElevation: false'), 'NSIS must set allowElevation: false');
@@ -40,12 +40,6 @@ assert(
 assert(
   /Duanwen-(?:v\$\{version\}-)?Setup\.exe/.test(builderCfg),
   'Missing Duanwen Setup.exe target',
-);
-assert(
-  /Duanwen-(?:v\$\{version\}-)?Portable\.\$\{ext\}|Duanwen-(?:v\$\{version\}-)?Portable\.zip/.test(
-    builderCfg,
-  ),
-  'Missing Duanwen Portable.zip target',
 );
 
 // 2. Audit zero commercial font files across built renderer, electron, and unpacked resources
@@ -100,22 +94,17 @@ for (const asset of [
   );
 }
 
-// 5. If release artifacts exist, verify both packages & bundled sidecar binaries
+// 5. If release artifacts exist, verify NSIS Setup installer & bundled sidecar binaries
 if (fs.existsSync(releaseDir)) {
   const releaseFiles = fs.readdirSync(releaseDir);
   const expectedTag = process.env.DUANWEN_BUILD_TAG?.trim();
   const setupName = expectedTag
     ? `Duanwen-${expectedTag}-Setup.exe`
     : releaseFiles.find((f) => /^Duanwen-(?:v[\w.-]+-)?Setup\.exe$/.test(f));
-  const portableName = expectedTag
-    ? `Duanwen-${expectedTag}-Portable.zip`
-    : releaseFiles.find((f) => /^Duanwen-(?:v[\w.-]+-)?Portable\.zip$/.test(f));
 
   const setupExe = setupName ? path.join(releaseDir, setupName) : '';
-  const portableZip = portableName ? path.join(releaseDir, portableName) : '';
   const unpackedRes = path.join(releaseDir, 'win-unpacked', 'resources');
   assert(Boolean(setupExe) && fs.existsSync(setupExe), `Missing release/${setupName || 'Duanwen-*-Setup.exe'}`);
-  assert(Boolean(portableZip) && fs.existsSync(portableZip), `Missing release/${portableName || 'Duanwen-*-Portable.zip'}`);
   assert(
     fs.existsSync(path.join(unpackedRes, 'bin', 'duanwen-daemon.exe')),
     'Missing bundled resources/bin/duanwen-daemon.exe',
@@ -129,8 +118,8 @@ if (fs.existsSync(releaseDir)) {
     'Missing bundled resources/brand/duanwen.ico',
   );
   console.log(
-    `[AUDIT OK] Verified ${setupName} (${(fs.statSync(setupExe).size / 1048576).toFixed(1)} MB) & ${portableName} (${(fs.statSync(portableZip).size / 1048576).toFixed(1)} MB)`,
+    `[AUDIT OK] Verified ${setupName} (${(fs.statSync(setupExe).size / 1048576).toFixed(1)} MB)`,
   );
 }
 
-console.log('[AUDIT OK] Zero commercial fonts, zero external outbound URLs, admin-free Per-User & Portable packaging verified.');
+console.log('[AUDIT OK] Zero commercial fonts, zero external outbound URLs, admin-free Per-User NSIS packaging verified.');

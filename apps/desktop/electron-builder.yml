@@ -24,14 +24,10 @@ extraResources:
     to: brand/duanwen-splash-dark-16x9.png
 win:
   icon: ../../assets/brand/duanwen.ico
-  artifactName: Duanwen-v${version}-Portable.${ext}
   requestedExecutionLevel: asInvoker
   signAndEditExecutable: false
   target:
     - target: nsis
-      arch:
-        - x64
-    - target: zip
       arch:
         - x64
 nsis:

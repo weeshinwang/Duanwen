@@ -67,6 +67,7 @@ export function resolveBuildTag(env = process.env) {
   }
 
   const shortSha =
+    (env.DUANWEN_COMMIT_SHA ? env.DUANWEN_COMMIT_SHA.slice(0, 7) : null) ||
     (env.GITHUB_SHA ? env.GITHUB_SHA.slice(0, 7) : null) ||
     git(['rev-parse', '--short=7', 'HEAD']) ||
     'local';
