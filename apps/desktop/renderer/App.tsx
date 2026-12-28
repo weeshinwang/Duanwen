@@ -43,6 +43,15 @@ const DEFAULT_PROFILES: ProfileSummary[] = [
 type LeftTab = 'outline' | 'review' | 'layout' | 'attachments';
 type StatusTone = 'idle' | 'ok' | 'error';
 
+export function formatIpcError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const cleaned = raw
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
+    .replace(/\r?\n+/g, ' ')
+    .trim();
+  return cleaned || fallback;
+}
+
 export function App() {
   const [leftTab, setLeftTab] = useState<LeftTab>('layout');
   const [profiles, setProfiles] = useState<ProfileSummary[]>(DEFAULT_PROFILES);
@@ -154,7 +163,7 @@ export function App() {
       }
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '安装字体失败');
+      setStatusMessage(formatIpcError(err, '安装字体失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -206,7 +215,7 @@ export function App() {
       }
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '导入规范失败');
+      setStatusMessage(formatIpcError(err, '导入规范失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -390,7 +399,7 @@ export function App() {
       );
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '添加附件失败');
+      setStatusMessage(formatIpcError(err, '添加附件失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -554,7 +563,7 @@ export function App() {
       setStatusMessage(`已完成智能排版（共 ${nextIr.sourceFingerprint.visibleCharCount} 字）`);
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '文档解析失败');
+      setStatusMessage(formatIpcError(err, '文档解析失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -587,7 +596,7 @@ export function App() {
       );
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '打开文件失败');
+      setStatusMessage(formatIpcError(err, '打开文件失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -603,7 +612,7 @@ export function App() {
       setStatusMessage(action === 'accept' ? '已采纳并应用该条建议' : '已忽略该条建议');
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '处理建议失败');
+      setStatusMessage(formatIpcError(err, '处理建议失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -656,7 +665,7 @@ export function App() {
       setStatusMessage('项目已保存，可直接拷贝至其他电脑继续编辑');
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '保存项目失败');
+      setStatusMessage(formatIpcError(err, '保存项目失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -678,7 +687,7 @@ export function App() {
       }
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '恢复草稿失败');
+      setStatusMessage(formatIpcError(err, '恢复草稿失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -724,7 +733,7 @@ export function App() {
       );
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '生成真实分页预览失败');
+      setStatusMessage(formatIpcError(err, '生成真实分页预览失败'));
     } finally {
       setBusyLabel(null);
     }
@@ -764,7 +773,7 @@ export function App() {
       }
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof Error ? err.message : '导出已阻断');
+      setStatusMessage(formatIpcError(err, '导出已阻断'));
     } finally {
       setBusyLabel(null);
     }
@@ -1071,24 +1080,25 @@ export function App() {
         )}
       </div>
 
-      <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#CBD5E1] bg-white px-5 text-xs">
-        <div className="flex items-center gap-3">
+      <footer className="flex h-9 shrink-0 items-center justify-between gap-4 border-t border-[#CBD5E1] bg-white px-5 text-xs">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
           {incognito && (
             <span
               data-testid="incognito-indicator"
-              className="rounded border border-[#1E293B] bg-[#1E293B] px-1.5 py-0.5 text-[10px] font-medium text-white"
+              className="shrink-0 rounded border border-[#1E293B] bg-[#1E293B] px-1.5 py-0.5 text-[10px] font-medium text-white"
             >
               无痕
             </span>
           )}
           <span
             data-testid="status-bar"
+            title={statusMessage}
             className={
               statusTone === 'error'
-                ? 'font-medium text-[#B91C1C]'
+                ? 'truncate font-medium text-[#B91C1C]'
                 : statusTone === 'ok'
-                  ? 'font-medium text-[#1E293B]'
-                  : 'text-[#334155]'
+                  ? 'truncate font-medium text-[#1E293B]'
+                  : 'truncate text-[#334155]'
             }
           >
             {statusMessage}
@@ -1113,7 +1123,7 @@ export function App() {
             </span>
           )}
         </div>
-        <span className="text-[#64748B]">
+        <span className="shrink-0 text-[#64748B]">
           双击段落编辑文字 · 1–4 标题 · 0 正文 · T 主标题 · Ctrl+Z 撤销
         </span>
       </footer>

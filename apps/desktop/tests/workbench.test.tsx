@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { App } from '../renderer/App';
+import { App, formatIpcError } from '../renderer/App';
 import type { DuanwenApi, OfficialDocumentIR } from '../renderer/types';
 
 function createFixtureIr(): OfficialDocumentIR {
@@ -328,5 +328,13 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
       'fix_0001',
       'accept',
     );
+  });
+
+  it('去除 Electron IPC 远程调用前缀并折叠换行，避免状态栏截断报错', () => {
+    const err = new Error(
+      "Error invoking remote method 'duanwen:ingest-file': Error: 隔离 COM 执行失败：\n打不开文件",
+    );
+    expect(formatIpcError(err, '打开文件失败')).toBe('隔离 COM 执行失败： 打不开文件');
+    expect(formatIpcError(null, '打开文件失败')).toBe('打开文件失败');
   });
 });

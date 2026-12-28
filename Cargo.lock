@@ -214,6 +214,7 @@ dependencies = [
  "duanwen-core",
  "serde",
  "serde_json",
+ "uuid",
  "windows",
 ]
 

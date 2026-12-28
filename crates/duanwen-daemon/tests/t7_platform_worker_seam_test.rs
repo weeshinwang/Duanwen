@@ -173,6 +173,86 @@ fn doc_ingest_degrades_gracefully_with_clear_error_on_com_timeout() {
     assert!(err.message.contains("强杀进程树"));
 }
 
+#[test]
+fn doc_ingest_directly_parses_docx_disguised_as_doc_without_invoking_com() {
+    let disguised_doc = std::env::temp_dir().join(format!("duanwen_disguised_{}.doc", Uuid::new_v4()));
+    {
+        let file = std::fs::File::create(&disguised_doc).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("word/document.xml", opts).unwrap();
+        std::io::Write::write_all(
+            &mut zip,
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>关于开展专项排查的通知</w:t></w:r></w:p>
+    <w:p><w:r><w:t>各单位请于本月底前报送材料。</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#
+                .as_bytes(),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+    }
+
+    // MockWinWorker::convert_doc_to_docx always errors; succeeding proves COM was bypassed
+    let server = DaemonServer::new(MockWinWorker {
+        installed_families: HashSet::new(),
+        com_timeout: false,
+        wps_available: false,
+    });
+    let res = send_ndjson(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "doc.ingest",
+            "params": {
+                "sourceType": "doc",
+                "filePath": disguised_doc.to_string_lossy(),
+                "comEnginePriority": "wps_first"
+            }
+        })],
+    );
+    let _ = std::fs::remove_file(&disguised_doc);
+    assert!(res[0].error.is_none(), "unexpected error: {:?}", res[0].error);
+    let body = res[0].result.as_ref().unwrap();
+    assert!(body["ir"]["metadata"]["originalFileName"]
+        .as_str()
+        .unwrap()
+        .ends_with(".doc"));
+    assert!(body["ir"]["sourceFingerprint"]["visibleCharCount"].as_u64().unwrap() > 10);
+}
+
+#[test]
+fn doc_ingest_rejects_empty_doc_file_before_com() {
+    let empty_doc = std::env::temp_dir().join(format!("duanwen_empty_{}.doc", Uuid::new_v4()));
+    std::fs::write(&empty_doc, b"").unwrap();
+
+    let server = DaemonServer::new(MockWinWorker {
+        installed_families: HashSet::new(),
+        com_timeout: true,
+        wps_available: true,
+    });
+    let res = send_ndjson(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "doc.ingest",
+            "params": {
+                "sourceType": "doc",
+                "filePath": empty_doc.to_string_lossy()
+            }
+        })],
+    );
+    let _ = std::fs::remove_file(&empty_doc);
+    let err = res[0].error.as_ref().expect("empty file must return error");
+    assert_eq!(err.code, -32010);
+    assert!(err.message.contains("0 字节"));
+}
+
 #[cfg(windows)]
 #[test]
 fn real_windows_host_smoke_directwrite_and_timeout_process_tree_kill() {

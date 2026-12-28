@@ -57,10 +57,17 @@ impl SubprocessPlatformWorker {
     }
 
     pub fn invoke_raw(&self, request: &Value) -> Result<Value, String> {
-        let mut child = Command::new(&self.worker_bin)
-            .stdin(Stdio::piped())
+        let mut cmd = Command::new(&self.worker_bin);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("拉起平台 Worker 失败：{e}"))?;
 
@@ -108,13 +115,16 @@ impl SubprocessPlatformWorker {
     }
 }
 
-fn kill_process_tree(pid: u32, child: &mut std::process::Child) {
+fn kill_process_tree(_pid: u32, child: &mut std::process::Child) {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .args(["/F", "/T", "/PID", &_pid.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .status();
     }
     let _ = child.kill();

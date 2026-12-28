@@ -1,0 +1,115 @@
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Windows x64 (NSIS Setup + Portable ZIP)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build and test Rust workspace
+        shell: pwsh
+        run: |
+          cargo build --workspace
+          cargo test --workspace
+
+      - name: Build Rust release sidecar binaries
+        shell: pwsh
+        run: |
+          cargo build --release --workspace
+          if (-not (Test-Path "target/release/duanwen-daemon.exe")) { throw "Missing duanwen-daemon.exe" }
+          if (-not (Test-Path "target/release/duanwen-win-worker.exe")) { throw "Missing duanwen-win-worker.exe" }
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        shell: pwsh
+        run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+
+      - name: Typecheck and test desktop app
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          pnpm run typecheck
+          pnpm test
+
+      - name: Package Windows installer and portable ZIP
+        working-directory: apps/desktop
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: pnpm run package:win
+
+      - name: Audit packaged release artifacts
+        working-directory: apps/desktop
+        shell: pwsh
+        run: pnpm run audit:release
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: duanwen-windows-x64
+          path: |
+            apps/desktop/release/Duanwen-Setup.exe
+            apps/desktop/release/Duanwen-Portable.zip
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag `
+              "apps/desktop/release/Duanwen-Setup.exe" `
+              "apps/desktop/release/Duanwen-Portable.zip" `
+              --clobber
+          } else {
+            gh release create $tag `
+              "apps/desktop/release/Duanwen-Setup.exe" `
+              "apps/desktop/release/Duanwen-Portable.zip" `
+              --title "Duanwen $tag" `
+              --generate-notes
+          }

@@ -203,7 +203,9 @@ fn enumerate_directwrite_families() -> Result<HashSet<String>, String> {
 
 #[cfg(windows)]
 fn detect_com_engines(preferred_engine: &str) -> ComEngineStatus {
-    let wps_available = prog_id_exists("KWPS.Application") || prog_id_exists("Kwps.Application");
+    let wps_available = prog_id_exists("KWPS.Application")
+        || prog_id_exists("Kwps.Application")
+        || prog_id_exists("WPS.Application");
     let office_available = prog_id_exists("Word.Application");
     ComEngineStatus {
         wps_available,
@@ -360,12 +362,155 @@ fn install_user_fonts_windows(
     })
 }
 
-fn choose_prog_ids(preferred_engine: &str) -> [&'static str; 2] {
+fn choose_word_prog_ids(preferred_engine: &str) -> [&'static str; 3] {
     if preferred_engine == "office_first" {
-        ["Word.Application", "KWPS.Application"]
+        ["Word.Application", "KWPS.Application", "WPS.Application"]
     } else {
-        ["KWPS.Application", "Word.Application"]
+        ["KWPS.Application", "WPS.Application", "Word.Application"]
     }
+}
+
+fn choose_excel_prog_ids(preferred_engine: &str) -> [&'static str; 3] {
+    if preferred_engine == "office_first" {
+        ["Excel.Application", "Ket.Application", "ET.Application"]
+    } else {
+        ["Ket.Application", "ET.Application", "Excel.Application"]
+    }
+}
+
+struct TempFileGuard(PathBuf);
+
+impl TempFileGuard {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// 根据文件头魔数识别 `.doc` 实际内容格式，避免 OA 导出的 HTML/MHT/RTF/XML/DOCX 被 WPS 拒绝打开
+fn detect_doc_staging_ext(bytes: &[u8]) -> &'static str {
+    // OLE2 Compound Binary (.doc)
+    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        return "doc";
+    }
+    // ZIP / OOXML (.docx)
+    if bytes.starts_with(b"PK\x03\x04") {
+        return "docx";
+    }
+
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let trimmed = match trimmed.iter().position(|b| !b.is_ascii_whitespace()) {
+        Some(idx) => &trimmed[idx..],
+        None => return "doc",
+    };
+    let probe_len = trimmed.len().min(512);
+    let head = String::from_utf8_lossy(&trimmed[..probe_len]).to_ascii_lowercase();
+
+    if head.starts_with("{\\rtf") {
+        return "rtf";
+    }
+    if head.starts_with("mime-version:")
+        || ((head.starts_with("from:") || head.starts_with("date:"))
+            && (head.contains("multipart/related") || head.contains("content-location:")))
+    {
+        return "mht";
+    }
+    if head.starts_with("<!doctype html")
+        || head.starts_with("<html")
+        || head.starts_with("<head")
+        || head.starts_with("<meta")
+        || head.starts_with("<body")
+        || head.starts_with("<table")
+        || head.starts_with("<div")
+        || head.starts_with("<p>")
+        || head.starts_with("<p ")
+    {
+        return "html";
+    }
+    if head.starts_with("<?xml") {
+        return "xml";
+    }
+    "doc"
+}
+
+fn sanitize_ascii_ext(path: &Path, fallback: &str) -> String {
+    let raw = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or(fallback);
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// 通过读取原始字节并重新写入本地临时文件来剥离 NTFS Zone.Identifier（受保护视图标记）、
+/// 只读属性、原文件独占锁、长路径及特殊字符路径对 WPS/Word COM 的干扰
+fn stage_clean_temp_copy(src: &Path, forced_ext: Option<&str>) -> Result<TempFileGuard, String> {
+    if !src.is_file() {
+        return Err(format!("源文件不存在：{}", src.display()));
+    }
+    let bytes = std::fs::read(src)
+        .map_err(|e| format!("无法读取源文件（可能无权限或被其他程序独占锁定）：{e}"))?;
+    if bytes.is_empty() {
+        return Err("源文件为空（0 字节），无法打开".to_string());
+    }
+    let ext = match forced_ext {
+        Some(e) => e.to_string(),
+        None => sanitize_ascii_ext(src, "bin"),
+    };
+    let staged = std::env::temp_dir().join(format!(
+        "duanwen_com_src_{}.{}",
+        uuid::Uuid::new_v4(),
+        ext
+    ));
+    std::fs::write(&staged, &bytes)
+        .map_err(|e| format!("创建临时转换副本失败：{e}"))?;
+    Ok(TempFileGuard(staged))
+}
+
+fn stage_doc_temp_copy(doc_path: &Path) -> Result<TempFileGuard, String> {
+    if !doc_path.is_file() {
+        return Err(format!("源文件不存在：{}", doc_path.display()));
+    }
+    let bytes = std::fs::read(doc_path)
+        .map_err(|e| format!("无法读取源文件（可能无权限或被其他程序独占锁定）：{e}"))?;
+    if bytes.is_empty() {
+        return Err("源文件为空（0 字节），无法打开".to_string());
+    }
+    let ext = detect_doc_staging_ext(&bytes);
+    let staged = std::env::temp_dir().join(format!(
+        "duanwen_com_src_{}.{}",
+        uuid::Uuid::new_v4(),
+        ext
+    ));
+    std::fs::write(&staged, &bytes)
+        .map_err(|e| format!("创建临时转换副本失败：{e}"))?;
+    Ok(TempFileGuard(staged))
+}
+
+fn prepare_dest_file(dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建输出目录失败：{e}"))?;
+        }
+    }
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    Ok(())
 }
 
 fn convert_doc_via_com(
@@ -377,35 +522,139 @@ fn convert_doc_via_com(
     if !com.wps_available && !com.office_available {
         return Err("本机未检测到 WPS 或 Microsoft Office，无法转换旧版 .doc 文档".to_string());
     }
-    let prog_ids = choose_prog_ids(preferred_engine);
-    let script = format!(
-        r#"$ErrorActionPreference = 'Stop'
-$src = '{}'
-$dst = '{}'
-$app = $null
-foreach ($pidName in @('{}', '{}')) {{
-  try {{ $app = New-Object -ComObject $pidName; break }} catch {{}}
-}}
-if (-not $app) {{ throw '无法拉起本机 WPS 或 Word COM 组件' }}
-try {{
-  $app.Visible = $false
-  $app.DisplayAlerts = 0
-  $doc = $app.Documents.Open($src, $false, $true)
-  try {{
-    $doc.SaveAs2($dst, 16)
-  }} catch {{
-    $doc.SaveAs($dst, 16)
-  }}
-  $doc.Close($false)
-}} finally {{
-  try {{ $app.Quit($false) }} catch {{}}
-}}"#,
-        escape_ps(doc_path),
-        escape_ps(dest_docx_path),
-        prog_ids[0],
-        prog_ids[1]
-    );
-    run_hidden_powershell(&script)?;
+    let staged = stage_doc_temp_copy(doc_path)?;
+    prepare_dest_file(dest_docx_path)?;
+
+    let prog_ids = choose_word_prog_ids(preferred_engine).join(",");
+    let script = r#"$src = [System.IO.Path]::GetFullPath($env:DUANWEN_COM_SRC)
+$dst = [System.IO.Path]::GetFullPath($env:DUANWEN_COM_DST)
+if (-not (Test-Path -LiteralPath $src)) {
+  [Console]::Error.WriteLine("DUANWEN_COM_ERR: 临时源文件不存在")
+  exit 1
+}
+try { Unblock-File -LiteralPath $src -ErrorAction SilentlyContinue } catch {}
+
+$progIds = @($env:DUANWEN_COM_PROGIDS -split ',') | Where-Object { $_ }
+$engineErrors = New-Object System.Collections.Generic.List[string]
+$launchErrors = New-Object System.Collections.Generic.List[string]
+$succeeded = $false
+
+foreach ($pidName in $progIds) {
+  $app = $null
+  $doc = $null
+  try {
+    $app = New-Object -ComObject $pidName
+  } catch {
+    $msg = ($_.Exception.Message -replace '\r?\n', ' ').Trim()
+    $launchErrors.Add("${pidName}: $msg")
+    continue
+  }
+  try {
+    try { $app.Visible = $false } catch {}
+    try { $app.DisplayAlerts = 0 } catch {}
+    try { $app.AutomationSecurity = 3 } catch {}
+
+    $openErr = $null
+    try {
+      $doc = $app.Documents.Open($src, $false, $true, $false)
+    } catch {
+      $openErr = $_.Exception.Message
+    }
+    if (-not $doc) {
+      try {
+        $doc = $app.Documents.Open($src)
+      } catch {
+        if (-not $openErr) { $openErr = $_.Exception.Message }
+      }
+    }
+    if (-not $doc) {
+      try {
+        $doc = $app.Documents.OpenNoRepairDialog($src, $false, $true)
+      } catch {
+        if (-not $openErr) { $openErr = $_.Exception.Message }
+      }
+    }
+    if (-not $doc) {
+      try {
+        $missing = [System.Type]::Missing
+        $doc = $app.Documents.Open($src, $false, $true, $false, '', '', $false, '', '', 0, $missing, $false, $true)
+      } catch {
+        if (-not $openErr) { $openErr = $_.Exception.Message }
+      }
+    }
+
+    if (-not $doc) {
+      $detail = if ($openErr) { ($openErr -replace '\r?\n', ' ').Trim() } else { 'Documents.Open 返回空对象' }
+      throw $detail
+    }
+
+    $saved = $false
+    $saveErr = $null
+    foreach ($fmt in @(12, 16)) {
+      if ($saved) { break }
+      try {
+        $doc.SaveAs2($dst, $fmt)
+        if (Test-Path -LiteralPath $dst) { $saved = $true; break }
+      } catch {
+        $saveErr = $_.Exception.Message
+      }
+      try {
+        $doc.SaveAs($dst, $fmt)
+        if (Test-Path -LiteralPath $dst) { $saved = $true; break }
+      } catch {
+        if (-not $saveErr) { $saveErr = $_.Exception.Message }
+      }
+    }
+
+    if (-not $saved) {
+      $detail = if ($saveErr) { ($saveErr -replace '\r?\n', ' ').Trim() } else { 'SaveAs 未生成目标 .docx 文件' }
+      throw $detail
+    }
+
+    $succeeded = $true
+    Write-Output $pidName
+    break
+  } catch {
+    $msg = ($_.Exception.Message -replace '\r?\n', ' ').Trim()
+    $engineErrors.Add("${pidName}: $msg")
+  } finally {
+    if ($doc) {
+      try { $doc.Close($false) } catch { try { $doc.Close() } catch {} }
+      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) } catch {}
+    }
+    if ($app) {
+      try { $app.Quit($false) } catch { try { $app.Quit() } catch {} }
+      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) } catch {}
+    }
+  }
+}
+
+if (-not $succeeded) {
+  $summary = if ($engineErrors.Count -gt 0) {
+    $engineErrors -join '；'
+  } elseif ($launchErrors.Count -gt 0) {
+    $launchErrors -join '；'
+  } else {
+    '无法拉起本机 WPS 或 Word COM 组件'
+  }
+  [Console]::Error.WriteLine("DUANWEN_COM_ERR: $summary")
+  exit 1
+}"#;
+
+    let src_str = staged.path().to_string_lossy().into_owned();
+    let dst_str = dest_docx_path.to_string_lossy().into_owned();
+    run_hidden_powershell(
+        script,
+        &[
+            ("DUANWEN_COM_SRC", &src_str),
+            ("DUANWEN_COM_DST", &dst_str),
+            ("DUANWEN_COM_PROGIDS", &prog_ids),
+        ],
+    )
+    .map_err(|e| {
+        format!("{e}（请确认该 .doc 未加密、未损坏，或先在 WPS/Word 中另存为 .docx 后再导入）")
+    })?;
+
     if !dest_docx_path.exists() {
         return Err("COM 转换未生成目标 .docx 文件".to_string());
     }
@@ -421,33 +670,129 @@ fn export_pdf_via_com(
     if !com.wps_available && !com.office_available {
         return Err("本机未检测到 WPS 或 Microsoft Office，无法导出 PDF".to_string());
     }
-    let prog_ids = choose_prog_ids(preferred_engine);
-    let script = format!(
-        r#"$ErrorActionPreference = 'Stop'
-$src = '{}'
-$dst = '{}'
-$app = $null
-$used = ''
-foreach ($pidName in @('{}', '{}')) {{
-  try {{ $app = New-Object -ComObject $pidName; $used = $pidName; break }} catch {{}}
-}}
-if (-not $app) {{ throw '无法拉起本机 WPS 或 Word COM 组件' }}
-try {{
-  $app.Visible = $false
-  $app.DisplayAlerts = 0
-  $doc = $app.Documents.Open($src, $false, $true)
-  $doc.ExportAsFixedFormat($dst, 17)
-  $doc.Close($false)
-  Write-Output $used
-}} finally {{
-  try {{ $app.Quit($false) }} catch {{}}
-}}"#,
-        escape_ps(docx_path),
-        escape_ps(dest_pdf_path),
-        prog_ids[0],
-        prog_ids[1]
-    );
-    let engine_used = run_hidden_powershell(&script)?.trim().to_string();
+    let staged = stage_clean_temp_copy(docx_path, Some("docx"))?;
+    prepare_dest_file(dest_pdf_path)?;
+
+    let prog_ids = choose_word_prog_ids(preferred_engine).join(",");
+    let script = r#"$src = [System.IO.Path]::GetFullPath($env:DUANWEN_COM_SRC)
+$dst = [System.IO.Path]::GetFullPath($env:DUANWEN_COM_DST)
+if (-not (Test-Path -LiteralPath $src)) {
+  [Console]::Error.WriteLine("DUANWEN_COM_ERR: 临时源文档不存在")
+  exit 1
+}
+try { Unblock-File -LiteralPath $src -ErrorAction SilentlyContinue } catch {}
+
+$progIds = @($env:DUANWEN_COM_PROGIDS -split ',') | Where-Object { $_ }
+$engineErrors = New-Object System.Collections.Generic.List[string]
+$launchErrors = New-Object System.Collections.Generic.List[string]
+$succeeded = $false
+
+foreach ($pidName in $progIds) {
+  $app = $null
+  $doc = $null
+  try {
+    $app = New-Object -ComObject $pidName
+  } catch {
+    $msg = ($_.Exception.Message -replace '\r?\n', ' ').Trim()
+    $launchErrors.Add("${pidName}: $msg")
+    continue
+  }
+  try {
+    try { $app.Visible = $false } catch {}
+    try { $app.DisplayAlerts = 0 } catch {}
+    try { $app.AutomationSecurity = 3 } catch {}
+
+    $openErr = $null
+    try {
+      $doc = $app.Documents.Open($src, $false, $true, $false)
+    } catch {
+      $openErr = $_.Exception.Message
+    }
+    if (-not $doc) {
+      try {
+        $doc = $app.Documents.Open($src)
+      } catch {
+        if (-not $openErr) { $openErr = $_.Exception.Message }
+      }
+    }
+    if (-not $doc) {
+      $detail = if ($openErr) { ($openErr -replace '\r?\n', ' ').Trim() } else { 'Documents.Open 返回空对象' }
+      throw $detail
+    }
+
+    $exported = $false
+    $exportErr = $null
+    try {
+      $doc.ExportAsFixedFormat($dst, 17)
+      if (Test-Path -LiteralPath $dst) { $exported = $true }
+    } catch {
+      $exportErr = $_.Exception.Message
+    }
+    if (-not $exported) {
+      try {
+        $doc.SaveAs2($dst, 17)
+        if (Test-Path -LiteralPath $dst) { $exported = $true }
+      } catch {
+        if (-not $exportErr) { $exportErr = $_.Exception.Message }
+      }
+    }
+    if (-not $exported) {
+      try {
+        $doc.SaveAs($dst, 17)
+        if (Test-Path -LiteralPath $dst) { $exported = $true }
+      } catch {
+        if (-not $exportErr) { $exportErr = $_.Exception.Message }
+      }
+    }
+
+    if (-not $exported) {
+      $detail = if ($exportErr) { ($exportErr -replace '\r?\n', ' ').Trim() } else { '未生成目标 PDF 文件' }
+      throw $detail
+    }
+
+    $succeeded = $true
+    Write-Output $pidName
+    break
+  } catch {
+    $msg = ($_.Exception.Message -replace '\r?\n', ' ').Trim()
+    $engineErrors.Add("${pidName}: $msg")
+  } finally {
+    if ($doc) {
+      try { $doc.Close($false) } catch { try { $doc.Close() } catch {} }
+      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) } catch {}
+    }
+    if ($app) {
+      try { $app.Quit($false) } catch { try { $app.Quit() } catch {} }
+      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) } catch {}
+    }
+  }
+}
+
+if (-not $succeeded) {
+  $summary = if ($engineErrors.Count -gt 0) {
+    $engineErrors -join '；'
+  } elseif ($launchErrors.Count -gt 0) {
+    $launchErrors -join '；'
+  } else {
+    '无法拉起本机 WPS 或 Word COM 组件'
+  }
+  [Console]::Error.WriteLine("DUANWEN_COM_ERR: $summary")
+  exit 1
+}"#;
+
+    let src_str = staged.path().to_string_lossy().into_owned();
+    let dst_str = dest_pdf_path.to_string_lossy().into_owned();
+    let engine_used = run_hidden_powershell(
+        script,
+        &[
+            ("DUANWEN_COM_SRC", &src_str),
+            ("DUANWEN_COM_DST", &dst_str),
+            ("DUANWEN_COM_PROGIDS", &prog_ids),
+        ],
+    )?
+    .trim()
+    .to_string();
+
     let pdf_bytes = std::fs::read(dest_pdf_path)
         .map_err(|e| format!("读取导出 PDF 失败：{e}"))?;
     let page_count = count_pdf_pages(&pdf_bytes).max(1);
@@ -465,41 +810,107 @@ fn render_excel_via_com(
     preferred_engine: &str,
 ) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    let prog_ids = if preferred_engine == "office_first" {
-        ["Excel.Application", "Ket.Application"]
-    } else {
-        ["Ket.Application", "Excel.Application"]
-    };
-    let script = format!(
-        r#"$ErrorActionPreference = 'Stop'
-$src = '{}'
-$outDir = '{}'
-$app = $null
-foreach ($pidName in @('{}', '{}')) {{
-  try {{ $app = New-Object -ComObject $pidName; break }} catch {{}}
-}}
-if (-not $app) {{ throw '无法拉起本机 WPS 表格或 Excel COM 组件' }}
-try {{
-  $app.Visible = $false
-  $app.DisplayAlerts = $false
-  $wb = $app.Workbooks.Open($src, $false, $true)
-  $idx = 0
-  foreach ($ws in $wb.Worksheets) {{
-    $idx++
-    $pdfPath = Join-Path $outDir ("sheet_" + $idx + ".pdf")
-    $ws.ExportAsFixedFormat(0, $pdfPath)
-    Write-Output $pdfPath
-  }}
-  $wb.Close($false)
-}} finally {{
-  try {{ $app.Quit() }} catch {{}}
-}}"#,
-        escape_ps(excel_path),
-        escape_ps(out_dir),
-        prog_ids[0],
-        prog_ids[1]
-    );
-    let out = run_hidden_powershell(&script)?;
+    let ext = sanitize_ascii_ext(excel_path, "xlsx");
+    let staged = stage_clean_temp_copy(excel_path, Some(&ext))?;
+
+    let prog_ids = choose_excel_prog_ids(preferred_engine).join(",");
+    let script = r#"$src = [System.IO.Path]::GetFullPath($env:DUANWEN_COM_SRC)
+$outDir = [System.IO.Path]::GetFullPath($env:DUANWEN_COM_OUT_DIR)
+if (-not (Test-Path -LiteralPath $src)) {
+  [Console]::Error.WriteLine("DUANWEN_COM_ERR: 临时表格源文件不存在")
+  exit 1
+}
+try { Unblock-File -LiteralPath $src -ErrorAction SilentlyContinue } catch {}
+
+$progIds = @($env:DUANWEN_COM_PROGIDS -split ',') | Where-Object { $_ }
+$engineErrors = New-Object System.Collections.Generic.List[string]
+$launchErrors = New-Object System.Collections.Generic.List[string]
+$succeeded = $false
+
+foreach ($pidName in $progIds) {
+  $app = $null
+  $wb = $null
+  try {
+    $app = New-Object -ComObject $pidName
+  } catch {
+    $msg = ($_.Exception.Message -replace '\r?\n', ' ').Trim()
+    $launchErrors.Add("${pidName}: $msg")
+    continue
+  }
+  try {
+    try { $app.Visible = $false } catch {}
+    try { $app.DisplayAlerts = $false } catch {}
+    try { $app.AutomationSecurity = 3 } catch {}
+
+    $openErr = $null
+    try {
+      $wb = $app.Workbooks.Open($src, 0, $true)
+    } catch {
+      $openErr = $_.Exception.Message
+    }
+    if (-not $wb) {
+      try {
+        $wb = $app.Workbooks.Open($src)
+      } catch {
+        if (-not $openErr) { $openErr = $_.Exception.Message }
+      }
+    }
+    if (-not $wb) {
+      $detail = if ($openErr) { ($openErr -replace '\r?\n', ' ').Trim() } else { 'Workbooks.Open 返回空对象' }
+      throw $detail
+    }
+
+    $emitted = New-Object System.Collections.Generic.List[string]
+    $idx = 0
+    foreach ($ws in $wb.Worksheets) {
+      $idx++
+      $pdfPath = Join-Path $outDir ("sheet_" + $idx + ".pdf")
+      $ws.ExportAsFixedFormat(0, $pdfPath)
+      $emitted.Add($pdfPath)
+    }
+    foreach ($p in $emitted) {
+      Write-Output $p
+    }
+    $succeeded = $true
+    break
+  } catch {
+    $msg = ($_.Exception.Message -replace '\r?\n', ' ').Trim()
+    $engineErrors.Add("${pidName}: $msg")
+  } finally {
+    if ($wb) {
+      try { $wb.Close($false) } catch { try { $wb.Close() } catch {} }
+      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) } catch {}
+    }
+    if ($app) {
+      try { $app.Quit() } catch {}
+      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) } catch {}
+    }
+  }
+}
+
+if (-not $succeeded) {
+  $summary = if ($engineErrors.Count -gt 0) {
+    $engineErrors -join '；'
+  } elseif ($launchErrors.Count -gt 0) {
+    $launchErrors -join '；'
+  } else {
+    '无法拉起本机 WPS 表格或 Excel COM 组件'
+  }
+  [Console]::Error.WriteLine("DUANWEN_COM_ERR: $summary")
+  exit 1
+}"#;
+
+    let src_str = staged.path().to_string_lossy().into_owned();
+    let out_str = out_dir.to_string_lossy().into_owned();
+    let out = run_hidden_powershell(
+        script,
+        &[
+            ("DUANWEN_COM_SRC", &src_str),
+            ("DUANWEN_COM_OUT_DIR", &out_str),
+            ("DUANWEN_COM_PROGIDS", &prog_ids),
+        ],
+    )?;
+
     let files: Vec<String> = out
         .lines()
         .map(str::trim)
@@ -509,20 +920,115 @@ try {{
     Ok(files)
 }
 
-fn run_hidden_powershell(script: &str) -> Result<String, String> {
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    let mut utf16le = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        utf16le.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64_encode(&utf16le)
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn extract_com_error(stderr: &str, stdout: &str) -> String {
+    for source in [stderr, stdout] {
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if let Some(msg) = trimmed.strip_prefix("DUANWEN_COM_ERR:") {
+                let clean = msg.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+    }
+
+    let meaningful: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with("所在位置 ")
+                && !l.starts_with("At line:")
+                && !l.starts_with("+ ")
+                && !l.starts_with("CategoryInfo")
+                && !l.starts_with("FullyQualifiedErrorId")
+        })
+        .collect();
+    if !meaningful.is_empty() {
+        return meaningful.join(" ");
+    }
+    let fallback = stderr.trim();
+    if fallback.is_empty() {
+        "未知 COM 异常".to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn run_hidden_powershell(script: &str, envs: &[(&str, &str)]) -> Result<String, String> {
+    let full_script = format!(
+        "[Console]::InputEncoding = [System.Text.Encoding]::UTF8\n\
+         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n\
+         $OutputEncoding = [System.Text.Encoding]::UTF8\n\
+         $ErrorActionPreference = 'Stop'\n\
+         {script}"
+    );
+    let encoded = encode_powershell_utf16le_base64(&full_script);
+
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-EncodedCommand",
+        &encoded,
+    ]);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = cmd
         .output()
         .map_err(|e| format!("启动隔离 COM 执行环境失败：{e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("隔离 COM 执行失败：{}", stderr.trim()));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "隔离 COM 执行失败：{}",
+            extract_com_error(&stderr, &stdout)
+        ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn escape_ps(p: &Path) -> String {
-    p.to_string_lossy().replace('\'', "''")
 }
 
 /// 确定性统计 PDF 真实页数（兼容 /Type /Page 标记，不依赖第三方 PDF 进程）
@@ -546,4 +1052,69 @@ pub fn count_pdf_pages(bytes: &[u8]) -> usize {
         search_from = idx;
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_real_format_behind_doc_extension() {
+        assert_eq!(
+            detect_doc_staging_ext(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00]),
+            "doc"
+        );
+        assert_eq!(detect_doc_staging_ext(b"PK\x03\x04\x14\x00"), "docx");
+        assert_eq!(detect_doc_staging_ext(b"{\\rtf1\\ansi hello}"), "rtf");
+        assert_eq!(
+            detect_doc_staging_ext(b"\xEF\xBB\xBF  <!DOCTYPE html><html><body>hi</body></html>"),
+            "html"
+        );
+        assert_eq!(
+            detect_doc_staging_ext(b"MIME-Version: 1.0\r\nContent-Type: multipart/related"),
+            "mht"
+        );
+        assert_eq!(
+            detect_doc_staging_ext(b"<?xml version=\"1.0\"?><?mso-application progid=\"Word.Document\"?>"),
+            "xml"
+        );
+    }
+
+    #[test]
+    fn encodes_powershell_utf16le_base64_accurately() {
+        // "abc" in UTF-16LE is [0x61, 0x00, 0x62, 0x00, 0x63, 0x00] -> "YQBiAGMA"
+        assert_eq!(encode_powershell_utf16le_base64("abc"), "YQBiAGMA");
+        // Empty string
+        assert_eq!(encode_powershell_utf16le_base64(""), "");
+    }
+
+    #[test]
+    fn extracts_structured_com_error_and_strips_powershell_noise() {
+        let structured = "DUANWEN_COM_ERR: KWPS.Application: 打不开文件；Word.Application: 拒绝访问\r\n";
+        assert_eq!(
+            extract_com_error(structured, ""),
+            "KWPS.Application: 打不开文件；Word.Application: 拒绝访问"
+        );
+
+        let raw_ps = "打不开文件\r\n所在位置 行:12 字符: 3\r\n+   $doc = $app.Documents.Open($src)\r\n+   ~~~~\r\n    + CategoryInfo : OperationStopped\r\n";
+        assert_eq!(extract_com_error(raw_ps, ""), "打不开文件");
+    }
+
+    #[test]
+    fn stages_clean_temp_copy_and_cleans_up_on_drop() {
+        let src = std::env::temp_dir().join(format!("duanwen_test_src_{}.doc", uuid::Uuid::new_v4()));
+        std::fs::write(&src, b"{\\rtf1\\ansi test}").unwrap();
+
+        let staged_path = {
+            let guard = stage_doc_temp_copy(&src).unwrap();
+            let p = guard.path().to_path_buf();
+            assert!(p.is_file());
+            assert_eq!(p.extension().and_then(|s| s.to_str()), Some("rtf"));
+            assert_eq!(std::fs::read(&p).unwrap(), b"{\\rtf1\\ansi test}");
+            p
+        };
+
+        assert!(!staged_path.exists());
+        let _ = std::fs::remove_file(&src);
+    }
 }

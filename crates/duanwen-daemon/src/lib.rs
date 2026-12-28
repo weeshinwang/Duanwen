@@ -351,6 +351,42 @@ impl<W: PlatformWorker> DaemonServer<W> {
                         None,
                     );
                 };
+                let src_path = PathBuf::from(fp);
+                if src_path.is_file() {
+                    if let Ok(meta) = std::fs::metadata(&src_path) {
+                        if meta.len() == 0 {
+                            return JsonRpcResponse::err(
+                                id,
+                                -32010,
+                                "该 .doc 文件为空（0 字节），无法导入".to_string(),
+                                None,
+                            );
+                        }
+                    }
+                    if is_zip_docx(&src_path) {
+                        return match ingest_docx_file(
+                            &src_path,
+                            session_override,
+                            parsed.profile_id.as_deref(),
+                            parsed.allow_strip_leading_layout_indent,
+                            parsed.incognito,
+                        ) {
+                            Ok(mut res) => {
+                                res.ir.metadata.original_file_name = src_path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned());
+                                JsonRpcResponse::ok(
+                                    id,
+                                    json!({
+                                        "ir": res.ir,
+                                        "sessionDir": res.session_dir.to_string_lossy(),
+                                    }),
+                                )
+                            }
+                            Err(e) => JsonRpcResponse::err(id, -32010, e.to_string(), None),
+                        };
+                    }
+                }
                 let preferred = parsed
                     .com_engine_priority
                     .as_deref()
@@ -358,7 +394,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
                 let temp_docx = std::env::temp_dir()
                     .join(format!("duanwen_doc_conv_{}.docx", uuid::Uuid::new_v4()));
                 if let Err(err) = self.worker.convert_doc_to_docx(
-                    &PathBuf::from(fp),
+                    &src_path,
                     &temp_docx,
                     preferred,
                 ) {
@@ -381,7 +417,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
                 match ingest_res {
                     Ok(mut res) => {
                         res.ir.metadata.source_type = SourceType::DocConverted;
-                        res.ir.metadata.original_file_name = PathBuf::from(fp)
+                        res.ir.metadata.original_file_name = src_path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned());
                         JsonRpcResponse::ok(
@@ -830,4 +866,23 @@ impl JsonRpcResponse {
             error: Some(JsonRpcError { code, message, data }),
         }
     }
+}
+
+/// 识别伪装为 `.doc` 后缀的真实 OOXML `.docx`（ZIP 且包含 `word/document.xml`）
+fn is_zip_docx(path: &std::path::Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    if std::io::Read::read_exact(&mut file, &mut magic).is_err() || &magic != b"PK\x03\x04" {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    let has_document_xml = archive.by_name("word/document.xml").is_ok();
+    has_document_xml
 }
