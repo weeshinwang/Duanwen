@@ -26,6 +26,32 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Resolve versioned build tag
+        id: meta
+        shell: pwsh
+        env:
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $tag = (node scripts/resolve-build-tag.mjs).Trim()
+          if (-not $tag) { throw "Failed to resolve build tag" }
+          Write-Host "Resolved build tag: $tag"
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "DUANWEN_BUILD_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -47,18 +73,6 @@ jobs:
           cargo build --release --workspace
           if (-not (Test-Path "target/release/duanwen-daemon.exe")) { throw "Missing duanwen-daemon.exe" }
           if (-not (Test-Path "target/release/duanwen-win-worker.exe")) { throw "Missing duanwen-win-worker.exe" }
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
       - name: Install desktop dependencies
         working-directory: apps/desktop
@@ -84,13 +98,19 @@ jobs:
         shell: pwsh
         run: pnpm run audit:release
 
-      - name: Upload Windows installer artifacts
+      - name: Upload Windows Setup installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: duanwen-windows-x64
-          path: |
-            apps/desktop/release/Duanwen-Setup.exe
-            apps/desktop/release/Duanwen-Portable.zip
+          name: Duanwen-${{ steps.meta.outputs.tag }}-Setup-win-x64
+          path: apps/desktop/release/Duanwen-${{ steps.meta.outputs.tag }}-Setup.exe
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Windows Portable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Duanwen-${{ steps.meta.outputs.tag }}-Portable-win-x64
+          path: apps/desktop/release/Duanwen-${{ steps.meta.outputs.tag }}-Portable.zip
           retention-days: 30
           if-no-files-found: error
 
@@ -101,15 +121,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
+          $setup = "apps/desktop/release/Duanwen-${{ steps.meta.outputs.tag }}-Setup.exe"
+          $portable = "apps/desktop/release/Duanwen-${{ steps.meta.outputs.tag }}-Portable.zip"
           if (gh release view $tag 2>$null) {
-            gh release upload $tag `
-              "apps/desktop/release/Duanwen-Setup.exe" `
-              "apps/desktop/release/Duanwen-Portable.zip" `
-              --clobber
+            gh release upload $tag $setup $portable --clobber
           } else {
-            gh release create $tag `
-              "apps/desktop/release/Duanwen-Setup.exe" `
-              "apps/desktop/release/Duanwen-Portable.zip" `
+            gh release create $tag $setup $portable `
               --title "Duanwen $tag" `
               --generate-notes
           }

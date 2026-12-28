@@ -1,11 +1,17 @@
 appId: com.duanwen.desktop
 productName: Duanwen
 copyright: Copyright © 2026 Duanwen
+compression: maximum
+electronLanguages:
+  - zh-CN
+  - en-US
 directories:
   output: release
 files:
   - dist-electron/**/*
   - dist-renderer/**/*
+  - "!dist-renderer/brand/duanwen-manual-cover-3x4.png"
+  - "!node_modules/**/*"
   - package.json
 extraResources:
   - from: ../../target/release/duanwen-daemon.exe
@@ -18,7 +24,7 @@ extraResources:
     to: brand/duanwen-splash-dark-16x9.png
 win:
   icon: ../../assets/brand/duanwen.ico
-  artifactName: Duanwen-Portable.${ext}
+  artifactName: Duanwen-v${version}-Portable.${ext}
   requestedExecutionLevel: asInvoker
   signAndEditExecutable: false
   target:
@@ -29,7 +35,7 @@ win:
       arch:
         - x64
 nsis:
-  artifactName: Duanwen-Setup.exe
+  artifactName: Duanwen-v${version}-Setup.exe
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
