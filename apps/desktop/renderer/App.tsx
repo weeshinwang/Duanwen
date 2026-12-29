@@ -11,6 +11,7 @@ import {
   type SuggestionCategoryId,
 } from './components/ReviewPanel';
 import { SettingsModal, type SettingsSection } from './components/SettingsModal';
+import { StartPage, type RecentFileEntry } from './components/StartPage';
 import { buildDefaultExportFileName } from './exportFileName';
 import {
   EMPTY_HISTORY,
@@ -94,6 +95,16 @@ export function App() {
   } | null>(null);
   const [incognito, setIncognito] = useState(true);
   const [hasAutosaveDraft, setHasAutosaveDraft] = useState(false);
+  const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('duanwen.recentFiles.v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as RecentFileEntry[]).slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  });
   const [envInfo, setEnvInfo] = useState<EnvInspectResult | null>(null);
   const [comEnginePriority, setComEnginePriority] = useState<'wps_first' | 'office_first'>(
     'wps_first',
@@ -912,11 +923,49 @@ export function App() {
     }
   }
 
-  async function handleOpenFile() {
-    if (!api) return;
+  function saveRecentFiles(next: RecentFileEntry[]) {
+    setRecentFiles(next);
+    try {
+      window.localStorage.setItem('duanwen.recentFiles.v1', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function recordRecentFile(filePath: string, profileDisplayName: string) {
+    if (incognito) return;
+    const name = filePath.replace(/^.*[\\/]/, '');
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const entry: RecentFileEntry = {
+      filePath,
+      name,
+      profileName: profileDisplayName,
+      updatedAt: `${now.getMonth() + 1}月${now.getDate()}日 ${hh}:${mm}`,
+    };
+    const next = [entry, ...recentFiles.filter((r) => r.filePath !== filePath)].slice(0, 6);
+    saveRecentFiles(next);
+  }
+
+  function handleClearRecentFiles() {
+    saveRecentFiles([]);
+    setStatusTone('idle');
+    setStatusMessage('已清空最近处理记录');
+  }
+
+  function handleRemoveRecentFile(filePath: string) {
+    saveRecentFiles(recentFiles.filter((r) => r.filePath !== filePath));
+  }
+
+  async function pickSourceFilePath(): Promise<string | null> {
+    if (!api) return null;
     const picker = api.pickSourceFile ?? api.pickTxtFile;
-    const filePath = await picker();
-    if (!filePath) return;
+    return picker();
+  }
+
+  async function ingestFileByPath(filePath: string) {
+    if (!api || !filePath) return;
 
     setBusyLabel('正在打开并解析文件…');
     try {
@@ -935,6 +984,8 @@ export function App() {
       setViewMode('flow');
       setPreviewMeta(null);
       setLeftTab('outline');
+      const matchedProfile = profiles.find((p) => p.profileId === nextIr.profileId);
+      recordRecentFile(filePath, matchedProfile?.displayName ?? activeProfileName);
       setStatusTone('ok');
       setStatusMessage(
         isProject
@@ -947,6 +998,12 @@ export function App() {
     } finally {
       setBusyLabel(null);
     }
+  }
+
+  async function handleOpenFile() {
+    const filePath = await pickSourceFilePath();
+    if (!filePath) return;
+    await ingestFileByPath(filePath);
   }
 
   async function handleReviewFix(fixId: string, action: 'accept' | 'ignore') {
@@ -1187,43 +1244,78 @@ export function App() {
             端文
           </span>
           <span className="truncate border-l border-[#CBD5E1] pl-3 text-xs text-[#64748B]">
-            {activeProfileName}
+            {ir ? activeProfileName : '离线公文与制度自动化排版'}
           </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {/* 1. 编辑组（弱化次操作） */}
-          <div className="flex items-center gap-1" role="group" aria-label="编辑操作">
-            <button
-              type="button"
-              onClick={() => setHistory((prev) => undoHistory(prev))}
-              disabled={history.past.length === 0 || Boolean(busyLabel)}
-              className="min-w-[48px] rounded px-2 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#FAF9F6] hover:text-[#1E293B] disabled:opacity-35"
-            >
-              撤销
-            </button>
-            <button
-              type="button"
-              onClick={() => setHistory((prev) => redoHistory(prev))}
-              disabled={history.future.length === 0 || Boolean(busyLabel)}
-              className="min-w-[48px] rounded px-2 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#FAF9F6] hover:text-[#1E293B] disabled:opacity-35"
-            >
-              重做
-            </button>
-          </div>
+          {ir ? (
+            <>
+              {/* 1. 编辑组（弱化次操作） */}
+              <div className="flex items-center gap-1" role="group" aria-label="编辑操作">
+                <button
+                  type="button"
+                  onClick={() => setHistory((prev) => undoHistory(prev))}
+                  disabled={history.past.length === 0 || Boolean(busyLabel)}
+                  className="min-w-[48px] rounded px-2 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#FAF9F6] hover:text-[#1E293B] disabled:opacity-35"
+                >
+                  撤销
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistory((prev) => redoHistory(prev))}
+                  disabled={history.future.length === 0 || Boolean(busyLabel)}
+                  className="min-w-[48px] rounded px-2 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#FAF9F6] hover:text-[#1E293B] disabled:opacity-35"
+                >
+                  重做
+                </button>
+              </div>
 
-          <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
+              <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
 
-          {/* 2. 文件组 */}
-          <div className="flex items-center gap-1.5" role="group" aria-label="文件操作">
-            <button
-              type="button"
-              onClick={handleRequestNew}
-              disabled={Boolean(busyLabel)}
-              className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
-            >
-              新建
-            </button>
+              {/* 2. 文件组 */}
+              <div className="flex items-center gap-1.5" role="group" aria-label="文件操作">
+                <button
+                  type="button"
+                  onClick={handleRequestNew}
+                  disabled={Boolean(busyLabel)}
+                  className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+                >
+                  新建
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenFile()}
+                  disabled={Boolean(busyLabel)}
+                  className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+                >
+                  打开
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveProject()}
+                  disabled={Boolean(busyLabel)}
+                  className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
+                >
+                  保存
+                </button>
+              </div>
+
+              <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
+
+              {/* 3. 主操作（唯一红色实心主按钮） */}
+              <button
+                type="button"
+                onClick={() => setExportModalOpen(true)}
+                disabled={Boolean(busyLabel)}
+                className="min-w-[76px] rounded bg-[#B91C1C] px-4 py-1.5 text-sm font-medium text-white hover:bg-[#991B1B] disabled:opacity-40"
+              >
+                {busyLabel === '正在排版并校验内容完整性…' ? '导出中…' : '导出'}
+              </button>
+
+              <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
+            </>
+          ) : (
             <button
               type="button"
               onClick={() => void handleOpenFile()}
@@ -1232,29 +1324,7 @@ export function App() {
             >
               打开
             </button>
-            <button
-              type="button"
-              onClick={() => void handleSaveProject()}
-              disabled={!ir || Boolean(busyLabel)}
-              className="min-w-[56px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-40"
-            >
-              保存
-            </button>
-          </div>
-
-          <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
-
-          {/* 3. 主操作（唯一红色实心主按钮） */}
-          <button
-            type="button"
-            onClick={() => setExportModalOpen(true)}
-            disabled={!ir || Boolean(busyLabel)}
-            className="min-w-[76px] rounded bg-[#B91C1C] px-4 py-1.5 text-sm font-medium text-white hover:bg-[#991B1B] disabled:opacity-40"
-          >
-            {busyLabel === '正在排版并校验内容完整性…' ? '导出中…' : '导出'}
-          </button>
-
-          <span className="h-4 w-px bg-[#CBD5E1]" aria-hidden="true" />
+          )}
 
           {/* 4. 系统入口 */}
           <button
@@ -1277,6 +1347,41 @@ export function App() {
       </header>
 
       <div className="relative flex min-h-0 flex-1">
+        {!ir ? (
+          <StartPage
+            profiles={profiles}
+            profileId={activeProfileId}
+            headerBlock={activeHeader}
+            footerBlock={activeFooter}
+            draftText={draftText}
+            busy={Boolean(busyLabel)}
+            incognito={incognito}
+            hasAutosaveDraft={hasAutosaveDraft}
+            recentFiles={recentFiles}
+            envInfo={envInfo}
+            onChangeDraftText={setDraftText}
+            onChangeProfile={handleChangeProfile}
+            onUpdateHeader={handleUpdateHeader}
+            onToggleFooterStamp={handleToggleFooterStamp}
+            onPickSourceFile={pickSourceFilePath}
+            onResolveDroppedFilePath={(file) => api?.getPathForFile?.(file) ?? ''}
+            onStartWithFile={(fp) => void ingestFileByPath(fp)}
+            onStartWithText={() => void handleIngestText()}
+            onRestoreAutosave={() => void handleRestoreAutosave()}
+            onDiscardAutosave={() => void handleDiscardAutosave()}
+            onClearRecentFiles={handleClearRecentFiles}
+            onRemoveRecentFile={handleRemoveRecentFile}
+            onOpenProfileSettings={() => {
+              setSettingsSection('profiles');
+              setSettingsOpen(true);
+            }}
+            onOpenFontSettings={() => {
+              setSettingsSection('fonts');
+              setSettingsOpen(true);
+            }}
+          />
+        ) : (
+          <>
         <aside className="flex w-80 shrink-0 flex-col border-r border-[#CBD5E1] bg-white">
           <div
             role="tablist"
@@ -1451,15 +1556,25 @@ export function App() {
                 </span>
               ) : (
                 previewMeta && (
-                  <span
-                    data-testid="pagination-summary"
-                    className={
-                      previewMeta.isOddPages ? 'font-medium text-[#B91C1C]' : 'text-[#334155]'
-                    }
-                  >
-                    共 {previewMeta.pageCount} 页
-                    {previewMeta.isOddPages ? ' · 奇数页（双面装订请注意末页留白）' : ''}
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span
+                      data-testid="pagination-summary"
+                      className={
+                        previewMeta.isOddPages ? 'font-medium text-[#B91C1C]' : 'text-[#334155]'
+                      }
+                    >
+                      共 {previewMeta.pageCount} 页
+                      {previewMeta.isOddPages ? ' · 奇数页（双面装订请注意末页留白）' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="open-pdf-external-btn"
+                      onClick={() => void api?.openFileExternal?.(previewMeta.pdfPath)}
+                      className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1E293B] hover:border-[#1E293B] hover:bg-[#FAF9F6]"
+                    >
+                      系统阅读器打开
+                    </button>
+                  </div>
                 )
               )}
             </div>
@@ -1606,7 +1721,11 @@ export function App() {
                 }
               }
             }}
-            className={`relative flex-1 overflow-y-auto py-8 pl-28 pr-8 ${marquee ? 'select-none' : ''}`}
+            className={`relative flex-1 ${
+              viewMode === 'paginated'
+                ? 'flex flex-col overflow-y-auto px-6 py-4'
+                : 'overflow-y-auto py-8 pl-28 pr-8'
+            } ${marquee ? 'select-none' : ''}`}
           >
             <PaperCanvas
               ir={ir}
@@ -1643,6 +1762,8 @@ export function App() {
             )}
           </div>
         </main>
+          </>
+        )}
 
         {busyLabel && (
           <div
@@ -1678,7 +1799,7 @@ export function App() {
           >
             {statusMessage}
           </span>
-          {hasAutosaveDraft && (
+          {ir && hasAutosaveDraft && (
             <span data-testid="autosave-banner" className="flex items-center gap-2 text-[#B91C1C]">
               <span>检测到上次未完成草稿</span>
               <button
@@ -1699,7 +1820,9 @@ export function App() {
           )}
         </div>
         <span className="shrink-0 text-[#64748B]">
-          双击段落编辑文字 · 1–4 标题 · 0 正文 · T 主标题 · Ctrl+Z 撤销
+          {ir
+            ? '双击段落编辑文字 · 1–4 标题 · 0 正文 · T 主标题 · Ctrl+Z 撤销'
+            : '支持拖拽 .docx / .doc / .md / .txt · 全程本地离线处理'}
         </span>
       </footer>
 

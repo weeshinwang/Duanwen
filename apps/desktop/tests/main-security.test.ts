@@ -9,9 +9,20 @@ import {
 } from '../main/security';
 
 describe('Electron 主进程离线安全与内网韧性', () => {
-  it('拦截一切外部出站网络请求，仅放行本地协议与开发回环地址', () => {
+  it('拦截一切外部出站网络请求，仅放行本地协议、内置 PDF 阅读器与开发回环地址', () => {
     expect(isAllowedRequestUrl('file:///C:/duanwen/index.html', false)).toBe(true);
     expect(isAllowedRequestUrl('data:image/png;base64,AAAA', false)).toBe(true);
+    expect(isAllowedRequestUrl('blob:file:///1234', false)).toBe(true);
+    expect(
+      isAllowedRequestUrl(
+        'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html',
+        false,
+      ),
+    ).toBe(true);
+    expect(isAllowedRequestUrl('chrome://resources/css/text_defaults.css', false)).toBe(true);
+    expect(isAllowedRequestUrl('chrome-extension://otherextensionid123456/a.js', false)).toBe(
+      false,
+    );
     expect(isAllowedRequestUrl('https://example.com/telemetry', false)).toBe(false);
     expect(isAllowedRequestUrl('http://10.0.0.5/api', true)).toBe(false);
     expect(isAllowedRequestUrl('http://127.0.0.1:5173/', false)).toBe(false);

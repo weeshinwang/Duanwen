@@ -76,31 +76,39 @@ describe('T5 版式栏：双规范预设切换、红头版头模板与可移动�
     window.duanwenApi = mockApi;
   });
 
-  it('启动即展示内置规范预设（含 GB/T 9704-2012 与制度编写规范），并支持红头模板与可移动版记带入新建文档及导出', async () => {
+  it('启动页即展示内置规范预设卡片（含 GB/T 9704-2012 与制度编写规范），并支持预设红头、红头模板与可移动版记导出', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // 启动时左侧「版式」栏即已展示 2 个内置规范（无需先导入文档）
-    const profileSelect = screen.getByLabelText('规范预设') as HTMLSelectElement;
-    expect(profileSelect.options.length).toBe(2);
-    expect(profileSelect.value).toBe('gbt-9704-2012');
-    expect(Array.from(profileSelect.options).map((o) => o.text)).toContain('制度编写规范');
+    // 启动页直接展示 2 个内置规范卡片（默认选中 GB/T 9704-2012）
+    const gbtCard = screen.getByTestId('start-profile-gbt-9704-2012');
+    const regCard = screen.getByTestId('start-profile-regulation-writing-spec');
+    expect(gbtCard).toHaveAttribute('aria-checked', 'true');
+    expect(regCard).toHaveTextContent('制度编写规范');
 
-    // 先启用红头并存为可复用模板，打开文档后应立即带入生效
-    await user.click(screen.getByLabelText('启用红头版头'));
-    await user.type(screen.getByLabelText('发文机关标志'), '端文集团文件');
-    await user.type(screen.getByLabelText('发文字号'), '端文发〔2026〕1号');
-    await user.click(screen.getByRole('button', { name: '存为模板' }));
-    expect(screen.getByRole('button', { name: '复用：端文集团文件' })).toBeInTheDocument();
+    // 启动页折叠展开「版头/版记预设」，提前启用红头版头
+    await user.click(screen.getByRole('button', { name: /版头\/版记预设/ }));
+    await user.click(screen.getByLabelText('预设启用红头版头'));
 
     await user.click(screen.getByRole('button', { name: '打开' }));
     await waitFor(() => {
       expect(screen.getAllByText('关于印发安全细则的通知').length).toBeGreaterThan(0);
     });
+    expect(screen.getByTestId('red-head-preview')).toBeInTheDocument();
+
+    // 切到「版式」栏完善红头并存为可复用模板，同时启用可移动版记并上移至所附细则前
+    await user.click(screen.getByRole('tab', { name: '版式' }));
+    const profileSelect = screen.getByLabelText('规范预设') as HTMLSelectElement;
+    expect(profileSelect.options.length).toBe(2);
+    expect(profileSelect.value).toBe('gbt-9704-2012');
+    expect(Array.from(profileSelect.options).map((o) => o.text)).toContain('制度编写规范');
+
+    await user.type(screen.getByLabelText('发文机关标志'), '端文集团文件');
+    await user.type(screen.getByLabelText('发文字号'), '端文发〔2026〕1号');
+    await user.click(screen.getByRole('button', { name: '存为模板' }));
+    expect(screen.getByRole('button', { name: '复用：端文集团文件' })).toBeInTheDocument();
     expect(screen.getByTestId('red-head-preview')).toHaveTextContent('端文集团文件');
 
-    // 切到「版式」栏启用可移动版记并上移至所附细则前
-    await user.click(screen.getByRole('tab', { name: '版式' }));
     await user.click(screen.getByLabelText('启用版记'));
     await user.type(screen.getByLabelText('印发机关'), '综合管理部');
     await user.click(screen.getByRole('button', { name: '上移一段' }));
@@ -124,7 +132,7 @@ describe('T5 版式栏：双规范预设切换、红头版头模板与可移动�
     expect(exportedIr.bodyBlocks[3].id).toBe('blk_0003');
   });
 
-  it('选择「制度编写规范」后支持黑体条号预览，且大纲目录仅列出制度名称与章、节', async () => {
+  it('在启动页两步式选文件 + 选「制度编写规范」后支持黑体条号预览，且大纲目录仅列出制度名称与章、节', async () => {
     const regulationIr: OfficialDocumentIR = {
       schemaVersion: '1.2.0',
       docId: '00000000-0000-4000-8000-000000000066',
@@ -179,11 +187,19 @@ describe('T5 版式栏：双规范预设切换、红头版头模板与可移动�
     const user = userEvent.setup();
     render(<App />);
 
-    const profileSelect = screen.getByLabelText('规范预设') as HTMLSelectElement;
-    await user.selectOptions(profileSelect, 'regulation-writing-spec');
-    expect(profileSelect.value).toBe('regulation-writing-spec');
+    // 步骤 1：通过拖拽/点击区暂存待排版文件
+    expect(screen.getByTestId('start-formatting-btn')).toBeDisabled();
+    await user.click(screen.getByTestId('start-dropzone'));
+    await waitFor(() => {
+      expect(screen.getByTestId('staged-file-card')).toHaveTextContent('notice.txt');
+    });
 
-    await user.click(screen.getByRole('button', { name: '打开' }));
+    // 步骤 2：选中「制度编写规范」卡片并开始智能排版
+    const regCard = screen.getByTestId('start-profile-regulation-writing-spec');
+    await user.click(regCard);
+    expect(regCard).toHaveAttribute('aria-checked', 'true');
+
+    await user.click(screen.getByTestId('start-formatting-btn'));
     await waitFor(() => {
       expect(mockApi.ingestFile).toHaveBeenCalledWith(
         'C:\\docs\\notice.txt',

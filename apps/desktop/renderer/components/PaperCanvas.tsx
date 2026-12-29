@@ -465,16 +465,39 @@ export function PaperCanvas({
     }
   }
 
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (viewMode !== 'paginated' || !previewMeta?.pdfBytes || previewMeta.pdfBytes.length === 0) {
+      setPdfBlobUrl(null);
+      return;
+    }
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      setPdfBlobUrl(null);
+      return;
+    }
+    const blob = new Blob([new Uint8Array(previewMeta.pdfBytes)], { type: 'application/pdf' });
+    const nextUrl = URL.createObjectURL(blob);
+    setPdfBlobUrl(nextUrl);
+    return () => {
+      URL.revokeObjectURL(nextUrl);
+    };
+  }, [viewMode, previewMeta?.pdfBytes, previewMeta?.pdfPath]);
+
   if (viewMode === 'paginated' && previewMeta) {
+    const normalizedPath = previewMeta.pdfPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const fallbackFileUrl = encodeURI(`file:///${normalizedPath}`).replace(/#/g, '%23');
+    const pdfSrc = pdfBlobUrl ?? previewMeta.pdfUrl ?? fallbackFileUrl;
     return (
       <div
         data-testid="paginated-pdf-view"
-        className="mx-auto flex h-[780px] max-w-[794px] flex-col border border-[#CBD5E1] bg-white"
+        className="mx-auto flex h-full min-h-[760px] w-full max-w-[960px] flex-col overflow-hidden rounded border border-[#CBD5E1] bg-white"
       >
         <iframe
+          key={pdfSrc}
           title="真实分页预览"
-          src={`file:///${previewMeta.pdfPath.replace(/\\/g, '/')}`}
-          className="h-full w-full flex-1 border-0"
+          src={pdfSrc}
+          className="h-full w-full flex-1 border-0 bg-[#525659]"
         />
       </div>
     );

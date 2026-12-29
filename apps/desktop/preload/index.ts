@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 const duanwenApi = {
   inspectEnv: (profileId?: string, comEnginePriority?: string) =>
@@ -51,6 +51,15 @@ const duanwenApi = {
   syncAttachments: (ir: unknown) => ipcRenderer.invoke('duanwen:sync-attachments', ir),
   previewPages: (ir: unknown, sessionDir?: string) =>
     ipcRenderer.invoke('duanwen:preview-pages', ir, sessionDir),
+  openFileExternal: (filePath: string) =>
+    ipcRenderer.invoke('duanwen:open-file-external', filePath),
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
   exportDocx: (ir: unknown, defaultFileName?: string, sessionDir?: string) =>
     ipcRenderer.invoke('duanwen:export-docx', ir, defaultFileName, sessionDir),
 };

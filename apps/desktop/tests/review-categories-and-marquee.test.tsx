@@ -129,8 +129,9 @@ describe('分类建议一键采纳、鼠标画框勾选执行区域与默认隐�
     expect(screen.getByTestId('incognito-indicator')).toHaveTextContent('无痕');
 
     // 2. 导入文档并打开「建议」栏
+    await user.click(screen.getByTestId('start-mode-paste'));
     await user.type(screen.getByLabelText('待排版文稿'), '示例文稿');
-    await user.click(screen.getByRole('button', { name: '开始智能排版' }));
+    await user.click(screen.getByTestId('start-formatting-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('suggestions-badge')).toHaveTextContent('3');
     });
@@ -195,8 +196,9 @@ describe('分类建议一键采纳、鼠标画框勾选执行区域与默认隐�
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(screen.getByTestId('start-mode-paste'));
     await user.type(screen.getByLabelText('待排版文稿'), '示例文稿');
-    await user.click(screen.getByRole('button', { name: '开始智能排版' }));
+    await user.click(screen.getByTestId('start-formatting-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('block-main_title')).toBeInTheDocument();
     });

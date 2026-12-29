@@ -217,6 +217,8 @@ export interface PdfExportMeta {
 
 export interface PreviewPagesResult extends PdfExportMeta {
   oddPageWarning?: string | null;
+  pdfUrl?: string;
+  pdfBytes?: Uint8Array;
 }
 
 export interface ExportResult {
@@ -310,6 +312,8 @@ export interface DuanwenApi {
   }>;
   syncAttachments?(ir: OfficialDocumentIR): Promise<{ ir: OfficialDocumentIR }>;
   previewPages?(ir: OfficialDocumentIR, sessionDir?: string): Promise<PreviewPagesResult>;
+  openFileExternal?(filePath: string): Promise<{ ok: boolean; error?: string }>;
+  getPathForFile?(file: File): string;
   exportDocx(
     ir: OfficialDocumentIR,
     defaultFileName?: string,

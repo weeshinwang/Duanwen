@@ -109,8 +109,9 @@ describe('T9 Attachments panel & delivery package mode seam', () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(screen.getByTestId('start-mode-paste'));
     await user.type(screen.getByLabelText('待排版文稿'), '关于报送年度预算的通知');
-    await user.click(screen.getByRole('button', { name: '开始智能排版' }));
+    await user.click(screen.getByTestId('start-formatting-btn'));
 
     await user.click(screen.getByRole('tab', { name: '附件' }));
     await user.click(screen.getByRole('button', { name: '添加附件' }));

@@ -140,11 +140,12 @@ describe('Renderer Preload IPC Bridge 交互接缝', () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(screen.getByTestId('start-mode-paste'));
     await user.type(
       screen.getByLabelText('待排版文稿'),
       '关于开展年度质量检查的通知\n一、检查范围\n各车间应按期完成自查并形成台账。',
     );
-    await user.click(screen.getByRole('button', { name: '开始智能排版' }));
+    await user.click(screen.getByTestId('start-formatting-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('block-main_title')).toHaveTextContent('关于开展年度质量检查的通知');

@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const CHROMIUM_PDF_VIEWER_EXTENSION_ID = 'mhjfbmdgcfjbbpaeojofohoefgiehjai';
+
 /**
- * 零网络外联白名单判定：生产环境仅允许本地文件与内置协议；
+ * 零网络外联白名单判定：生产环境仅允许本地文件与 Chromium 内置离线协议
+ * （含内置 PDF 阅读器扩展，避免真实分页预览被拦截黑屏）；
  * 开发模式额外允许本机回环地址，其余一切外联请求全部拦截。
  */
 export function isAllowedRequestUrl(rawUrl: string, allowDevServer: boolean): boolean {
@@ -17,7 +20,16 @@ export function isAllowedRequestUrl(rawUrl: string, allowDevServer: boolean): bo
     parsed.protocol === 'file:' ||
     parsed.protocol === 'devtools:' ||
     parsed.protocol === 'data:' ||
-    parsed.protocol === 'blob:'
+    parsed.protocol === 'blob:' ||
+    parsed.protocol === 'chrome:' ||
+    parsed.protocol === 'chrome-untrusted:'
+  ) {
+    return true;
+  }
+
+  if (
+    parsed.protocol === 'chrome-extension:' &&
+    parsed.hostname === CHROMIUM_PDF_VIEWER_EXTENSION_ID
   ) {
     return true;
   }

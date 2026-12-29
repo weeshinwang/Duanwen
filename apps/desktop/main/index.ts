@@ -1,8 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   cleanupOrphanSessions,
   isAllowedRequestUrl,
@@ -288,12 +289,48 @@ function registerIpcHandlers(): void {
     daemon.call('attachment.sync', { ir }),
   );
 
-  ipcMain.handle('duanwen:preview-pages', (_event, ir: unknown, sessionDir?: string) =>
-    daemon.call('doc.preview_pages', {
+  ipcMain.handle('duanwen:preview-pages', async (_event, ir: unknown, sessionDir?: string) => {
+    const res = await daemon.call<{
+      pdfPath: string;
+      pageCount: number;
+      isOddPages: boolean;
+      engineUsed: string;
+      oddPageWarning?: string | null;
+    }>('doc.preview_pages', {
       ir,
       ...(sessionDir ? { sessionDir } : {}),
-    }),
-  );
+    });
+    let pdfBytes: Uint8Array | undefined;
+    let pdfUrl: string | undefined;
+    if (res?.pdfPath) {
+      try {
+        pdfUrl = pathToFileURL(res.pdfPath).toString();
+      } catch {
+        // fallback to renderer encoding
+      }
+      try {
+        if (fs.existsSync(res.pdfPath)) {
+          const buf = fs.readFileSync(res.pdfPath);
+          pdfBytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        }
+      } catch {
+        // fallback to file URL
+      }
+    }
+    return {
+      ...res,
+      ...(pdfUrl ? { pdfUrl } : {}),
+      ...(pdfBytes ? { pdfBytes } : {}),
+    };
+  });
+
+  ipcMain.handle('duanwen:open-file-external', async (_event, filePath: string) => {
+    if (!filePath || !fs.existsSync(filePath)) {
+      return { ok: false, error: '目标文件不存在' };
+    }
+    const err = await shell.openPath(filePath);
+    return err ? { ok: false, error: err } : { ok: true };
+  });
 
   ipcMain.handle(
     'duanwen:export-docx',
@@ -370,6 +407,7 @@ function createMainWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      plugins: true,
     },
   });
   win.removeMenu();
