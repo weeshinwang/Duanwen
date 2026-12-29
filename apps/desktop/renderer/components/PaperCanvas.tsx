@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   computeSignatureRightEm,
+  getRoleLabelForProfile,
   isRegulationStructure,
   isRegulationTocHeading,
   paperClassForRole,
@@ -87,6 +88,8 @@ interface PaperCanvasProps {
   ir: OfficialDocumentIR | null;
   blocks: BodyBlock[];
   activeBlockId: string | null;
+  selectedBlockIds?: string[];
+  multiSelectMode?: boolean;
   structureMode?: string;
   draftText: string;
   busy: boolean;
@@ -95,16 +98,19 @@ interface PaperCanvasProps {
   onChangeDraftText: (text: string) => void;
   onIngestText: () => void;
   onOpenFile: () => void;
-  onSelectBlock: (blockId: string) => void;
+  onSelectBlock: (blockId: string, event?: React.MouseEvent) => void;
   onRoleChange: (blockId: string, role: BlockRole) => void;
   onEditBlockContent: (blockId: string, nextContent: string) => void;
   onMoveFooterStamp: (direction: 'up' | 'down') => void;
+  onEditingChange?: (editing: boolean) => void;
 }
 
 export function PaperCanvas({
   ir,
   blocks,
   activeBlockId,
+  selectedBlockIds = [],
+  multiSelectMode = false,
   structureMode,
   draftText,
   busy,
@@ -117,11 +123,16 @@ export function PaperCanvas({
   onRoleChange,
   onEditBlockContent,
   onMoveFooterStamp,
+  onEditingChange,
 }: PaperCanvasProps) {
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const profileId = ir?.profileId;
+  const selectedSet = new Set(selectedBlockIds);
+  const selectedTextCount = blocks.filter(
+    (b) => b.kind === 'text' && selectedSet.has(b.id),
+  ).length;
 
   const tocEntryIndices = new Set<number>();
   if (isRegulationStructure(profileId, structureMode)) {
@@ -143,6 +154,16 @@ export function PaperCanvas({
   }
 
   useEffect(() => {
+    onEditingChange?.(Boolean(editingBlockId));
+  }, [editingBlockId, onEditingChange]);
+
+  useEffect(() => {
+    if (multiSelectMode && editingBlockId) {
+      setEditingBlockId(null);
+    }
+  }, [multiSelectMode, editingBlockId]);
+
+  useEffect(() => {
     if (editingBlockId && editorRef.current) {
       const el = editorRef.current;
       el.focus();
@@ -152,6 +173,7 @@ export function PaperCanvas({
   }, [editingBlockId]);
 
   function startInlineEdit(block: TextBlock) {
+    if (multiSelectMode) return;
     onSelectBlock(block.id);
     setEditingBlockId(block.id);
     setEditingValue(block.content);
@@ -170,8 +192,13 @@ export function PaperCanvas({
   }
 
   function renderBlock(block: BodyBlock, idx: number) {
-    const isActive = block.id === activeBlockId;
-    const activeRing = isActive ? 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30' : '';
+    const isSelected = selectedSet.has(block.id) || block.id === activeBlockId;
+    const isMultiSelected = multiSelectMode || selectedTextCount > 1;
+    const activeRing = isSelected
+      ? isMultiSelected
+        ? 'rounded bg-[#B91C1C]/[0.07] border-l-2 border-l-[#B91C1C]'
+        : 'rounded bg-[#B91C1C]/[0.05] ring-1 ring-[#B91C1C]/30'
+      : '';
     const prevBlock = idx > 0 ? blocks[idx - 1] : undefined;
     const nextBlock = blocks[idx + 1];
     const prevText =
@@ -205,23 +232,72 @@ export function PaperCanvas({
           block.content,
           structureMode,
         );
+        const roleLabel = getRoleLabelForProfile(block.role, profileId, structureMode);
         return (
           <div
             key={block.id}
             data-block-id={block.id}
+            data-selectable-block="true"
+            data-selected={isSelected ? 'true' : 'false'}
             data-testid={`block-${block.role}`}
-            onClick={() => onSelectBlock(block.id)}
-            onDoubleClick={() => startInlineEdit(block)}
-            className={`group relative cursor-pointer px-1 py-0.5 ${activeRing}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectBlock(block.id, e);
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              startInlineEdit(block);
+            }}
+            className={`group relative cursor-pointer px-1 py-0.5 transition-colors ${activeRing}`}
           >
-            <RoleCapsule
-              blockId={block.id}
-              role={block.role}
-              profileId={profileId}
-              structureMode={structureMode}
-              isActive={isActive}
-              onSelectRole={(nextRoleVal) => onRoleChange(block.id, nextRoleVal)}
-            />
+            {multiSelectMode ? (
+              <div
+                data-no-marquee="true"
+                className="absolute -left-24 top-0.5 flex w-20 items-center justify-end gap-1.5"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  data-testid={`select-checkbox-${block.id}`}
+                  aria-label={isSelected ? `取消勾选 ${roleLabel}` : `勾选 ${roleLabel}`}
+                  aria-pressed={isSelected}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectBlock(block.id, e);
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <span
+                    className={`max-w-[52px] truncate rounded border px-1 py-0.5 text-[10px] ${
+                      isSelected
+                        ? 'border-[#B91C1C]/40 bg-[#B91C1C]/10 font-medium text-[#B91C1C]'
+                        : 'border-[#CBD5E1] bg-white text-[#64748B]'
+                    }`}
+                  >
+                    {roleLabel}
+                  </span>
+                  <span
+                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] border text-[10px] font-bold transition-colors ${
+                      isSelected
+                        ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
+                        : 'border-[#CBD5E1] bg-white text-transparent hover:border-[#B91C1C]'
+                    }`}
+                  >
+                    ✓
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <RoleCapsule
+                blockId={block.id}
+                role={block.role}
+                profileId={profileId}
+                structureMode={structureMode}
+                isActive={isSelected}
+                batchCount={isSelected && selectedTextCount > 1 ? selectedTextCount : 1}
+                onSelectRole={(nextRoleVal) => onRoleChange(block.id, nextRoleVal)}
+              />
+            )}
             {isEditing ? (
               <div className="relative">
                 <textarea

@@ -8,6 +8,7 @@ interface RoleCapsuleProps {
   profileId?: string;
   structureMode?: string;
   isActive: boolean;
+  batchCount?: number;
   onSelectRole: (role: BlockRole) => void;
 }
 
@@ -20,6 +21,7 @@ export function RoleCapsule({
   profileId,
   structureMode,
   isActive,
+  batchCount = 1,
   onSelectRole,
 }: RoleCapsuleProps) {
   const roleGroups = getRoleGroupsForProfile(profileId, structureMode);
@@ -96,6 +98,7 @@ export function RoleCapsule({
   return (
     <div
       ref={containerRef}
+      data-no-marquee="true"
       className="absolute -left-24 top-0.5 flex w-20 justify-end"
       onClick={(e) => e.stopPropagation()}
       onMouseEnter={computeAndOpen}
@@ -109,12 +112,16 @@ export function RoleCapsule({
         aria-expanded={open}
         onClick={handleTriggerClick}
         className={`w-[74px] truncate rounded-full border px-2 py-0.5 text-center text-[11px] font-medium transition-colors ${
-          isActive || open
-            ? 'border-[#B91C1C] bg-[#B91C1C]/10 text-[#B91C1C]'
-            : 'border-[#CBD5E1] bg-white text-[#334155] hover:border-[#1E293B]'
+          batchCount > 1
+            ? 'border-[#1E293B] bg-[#1E293B] text-white'
+            : isActive || open
+              ? 'border-[#B91C1C] bg-[#B91C1C]/10 text-[#B91C1C]'
+              : 'border-[#CBD5E1] bg-white text-[#334155] hover:border-[#1E293B]'
         }`}
       >
-        {getRoleLabelForProfile(role, profileId, structureMode)}
+        {batchCount > 1
+          ? `批量(${batchCount})`
+          : getRoleLabelForProfile(role, profileId, structureMode)}
       </button>
 
       {open && (
@@ -131,6 +138,12 @@ export function RoleCapsule({
           }}
           className="fixed z-40 w-[284px] rounded border border-[#CBD5E1] bg-white p-2 text-xs"
         >
+          {batchCount > 1 && (
+            <div className="mb-1.5 flex items-center justify-between border-b border-[#CBD5E1] px-1.5 pb-1 text-[11px] font-semibold text-[#1E293B]">
+              <span>批量设定已选 {batchCount} 段</span>
+              <span className="text-[10px] font-normal text-[#64748B]">单步可撤</span>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2">
             {roleGroups.map((group) => (
               <div key={group.id}>

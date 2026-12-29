@@ -78,8 +78,11 @@ pub fn apply_review_fix(
             if let BodyBlock::Text(ref mut tb) = ir.body_blocks[block_pos] {
                 if tb.content == fix.before_text {
                     tb.content = fix.after_text.clone();
-                } else {
+                } else if tb.content.contains(&fix.before_text) {
                     tb.content = tb.content.replacen(&fix.before_text, &fix.after_text, 1);
+                } else {
+                    tb.content =
+                        apply_minimal_text_diff(&tb.content, &fix.before_text, &fix.after_text);
                 }
                 tb.user_confirmed = true;
             }
@@ -89,6 +92,67 @@ pub fn apply_review_fix(
     ir.review_fixes[fix_idx].status = ReviewFixStatus::Accepted;
     ir.user_explicit_edits_count += 1;
     Ok(())
+}
+
+/// 当同一段落上连续采纳多条不同规则建议时，按 before_text -> after_text 的最小差异补丁应用
+fn apply_minimal_text_diff(current: &str, before: &str, after: &str) -> String {
+    let b_chars: Vec<char> = before.chars().collect();
+    let a_chars: Vec<char> = after.chars().collect();
+
+    let mut prefix = 0usize;
+    while prefix < b_chars.len() && prefix < a_chars.len() && b_chars[prefix] == a_chars[prefix] {
+        prefix += 1;
+    }
+
+    let mut b_end = b_chars.len();
+    let mut a_end = a_chars.len();
+    while b_end > prefix && a_end > prefix && b_chars[b_end - 1] == a_chars[a_end - 1] {
+        b_end -= 1;
+        a_end -= 1;
+    }
+
+    let removed: String = b_chars[prefix..b_end].iter().collect();
+    let inserted: String = a_chars[prefix..a_end].iter().collect();
+
+    // 纯后缀变更（如去标题末尾句号）
+    if b_end == b_chars.len() && !removed.is_empty() && current.ends_with(&removed) {
+        let base = &current[..current.len() - removed.len()];
+        return format!("{base}{inserted}");
+    }
+    // 纯前缀变更（如半角括号、编号、章号空格）
+    if prefix == 0 && !removed.is_empty() && current.starts_with(&removed) {
+        return format!("{inserted}{}", &current[removed.len()..]);
+    }
+    // 一般局部替换
+    if !removed.is_empty() && current.contains(&removed) {
+        return current.replacen(&removed, &inserted, 1);
+    }
+    current.to_string()
+}
+
+/// 原子批量处理多条只读体检建议（如分类一键「采纳本类」或框选区域批量采纳）
+pub fn apply_review_fixes_batch(
+    ir: &mut OfficialDocumentIR,
+    fix_ids: &[String],
+    accept: bool,
+) -> usize {
+    let mut applied = 0usize;
+    for fix_id in fix_ids {
+        match apply_review_fix(ir, fix_id, accept) {
+            Ok(()) => applied += 1,
+            Err(ReviewFixError::AlreadyHandled(_)) => {}
+            Err(ReviewFixError::BlockNotFound(_)) => {
+                // 若前序合并建议已合并并移除目标段落，优雅忽略该关联建议
+                if let Some(f) = ir.review_fixes.iter_mut().find(|f| f.fix_id == *fix_id) {
+                    if matches!(f.status, ReviewFixStatus::Pending) {
+                        f.status = ReviewFixStatus::Ignored;
+                    }
+                }
+            }
+            Err(ReviewFixError::FixNotFound(_)) => {}
+        }
+    }
+    applied
 }
 
 pub fn header_block_rendered_lines(header: &HeaderBlock) -> Vec<String> {

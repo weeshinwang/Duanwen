@@ -151,9 +151,9 @@ export function SettingsModal({
                     className="mt-0.5"
                   />
                   <div>
-                    <div className="font-medium text-[#1E293B]">无痕模式</div>
+                    <div className="font-medium text-[#1E293B]">无痕模式（隐私保护，默认开启）</div>
                     <div className="mt-0.5 text-[11px] text-[#64748B]">
-                      不保留自动暂存草稿，退出软件后彻底清除会话临时文件。
+                      不保留自动暂存草稿，退出软件后彻底清除会话临时文件。如需崩溃自动恢复，可关闭此开关。
                     </div>
                   </div>
                 </label>

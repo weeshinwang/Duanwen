@@ -60,8 +60,20 @@ export function updateBlockRole(
   blockId: string,
   role: BlockRole,
 ): OfficialDocumentIR {
+  return updateBlockRolesBatch(ir, [blockId], role);
+}
+
+export function updateBlockRolesBatch(
+  ir: OfficialDocumentIR,
+  blockIds: string[],
+  role: BlockRole,
+): OfficialDocumentIR {
+  const idSet = new Set(blockIds);
+  if (idSet.size === 0) {
+    return ir;
+  }
   const nextBlocks: BodyBlock[] = ir.bodyBlocks.map((b) => {
-    if (b.kind === 'text' && b.id === blockId) {
+    if (b.kind === 'text' && idSet.has(b.id)) {
       return { ...b, role, userConfirmed: true };
     }
     return b;

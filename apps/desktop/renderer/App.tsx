@@ -4,7 +4,12 @@ import { ExportModal, type PackageMode } from './components/ExportModal';
 import { LayoutPanel } from './components/LayoutPanel';
 import { OutlinePanel } from './components/OutlinePanel';
 import { PaperCanvas } from './components/PaperCanvas';
-import { countPendingSuggestions, ReviewPanel } from './components/ReviewPanel';
+import {
+  countPendingSuggestions,
+  ReviewPanel,
+  SUGGESTION_CATEGORIES,
+  type SuggestionCategoryId,
+} from './components/ReviewPanel';
 import { SettingsModal, type SettingsSection } from './components/SettingsModal';
 import { buildDefaultExportFileName } from './exportFileName';
 import {
@@ -17,8 +22,10 @@ import {
   undoHistory,
   updateBlockContent,
   updateBlockRole,
+  updateBlockRolesBatch,
   type IrHistoryState,
 } from './history';
+import { getRoleGroupsForProfile, getRoleLabelForProfile, isRegulationStructure } from './roles';
 import type {
   AttachmentItem,
   BlockRole,
@@ -74,7 +81,18 @@ export function App() {
   const [history, setHistory] = useState<IrHistoryState>(EMPTY_HISTORY);
   const [sessionDir, setSessionDir] = useState<string | undefined>(undefined);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
-  const [incognito, setIncognito] = useState(false);
+  const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
+  const [lastAnchorBlockId, setLastAnchorBlockId] = useState<string | null>(null);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [batchMoreMenuOpen, setBatchMoreMenuOpen] = useState(false);
+  const [isInlineEditing, setIsInlineEditing] = useState(false);
+  const [marquee, setMarquee] = useState<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+  } | null>(null);
+  const [incognito, setIncognito] = useState(true);
   const [hasAutosaveDraft, setHasAutosaveDraft] = useState(false);
   const [envInfo, setEnvInfo] = useState<EnvInspectResult | null>(null);
   const [comEnginePriority, setComEnginePriority] = useState<'wps_first' | 'office_first'>(
@@ -90,6 +108,8 @@ export function App() {
   const [statusMessage, setStatusMessage] = useState('就绪 · 仅在本地离线运行');
   const [statusTone, setStatusTone] = useState<StatusTone>('idle');
   const paperScrollRef = useRef<HTMLDivElement | null>(null);
+  const marqueeActiveRef = useRef(false);
+  const justFinishedMarqueeRef = useRef(false);
 
   const api = window.duanwenApi;
   const ir = history.present;
@@ -100,6 +120,13 @@ export function App() {
   const activeFooter = ir
     ? ir.bodyBlocks.find((b): b is FooterStampBlock => b.kind === 'footer_stamp')
     : defaultFooter;
+  const textBlockIds = blocks.filter((b) => b.kind === 'text').map((b) => b.id);
+  const textBlockIdSet = new Set(textBlockIds);
+  const selectedTextIds = selectedBlockIds.filter((id) => textBlockIdSet.has(id));
+  const selectedTextIdSet = new Set(selectedTextIds);
+  const selectedPendingFixIds = reviewFixes
+    .filter((f) => f.status === 'pending' && selectedTextIdSet.has(f.blockId))
+    .map((f) => f.fixId);
 
   const pendingSuggestionCount = countPendingSuggestions(blocks, reviewFixes);
 
@@ -426,12 +453,192 @@ export function App() {
     [ir, activeBlockId, commitIrChange],
   );
 
+  const activeProfile = profiles.find((p) => p.profileId === activeProfileId);
+  const activeProfileName = activeProfile?.displayName ?? '党政机关公文（GB/T 9704-2012）';
+  const activeStructureMode = activeProfile?.structureMode;
+
+  const handleBatchRoleChange = useCallback(
+    (targetIds: string[], role: BlockRole) => {
+      if (!ir) return;
+      const validIds = targetIds.filter((id) =>
+        ir.bodyBlocks.some((b) => b.kind === 'text' && b.id === id),
+      );
+      if (validIds.length === 0) return;
+      commitIrChange(updateBlockRolesBatch(ir, validIds, role));
+      setBatchMoreMenuOpen(false);
+      if (validIds.length > 1) {
+        const label = getRoleLabelForProfile(role, activeProfileId, activeStructureMode);
+        setStatusTone('ok');
+        setStatusMessage(`已将勾选的 ${validIds.length} 段统一设为「${label}」（单步可撤）`);
+      }
+    },
+    [ir, commitIrChange, activeProfileId, activeStructureMode],
+  );
+
   const handleRoleChange = useCallback(
     (blockId: string, role: BlockRole) => {
       if (!ir) return;
+      if (selectedTextIds.length > 1 && selectedTextIds.includes(blockId)) {
+        handleBatchRoleChange(selectedTextIds, role);
+        return;
+      }
       commitIrChange(updateBlockRole(ir, blockId, role));
     },
-    [ir, commitIrChange],
+    [ir, selectedTextIds, handleBatchRoleChange, commitIrChange],
+  );
+
+  const handleToggleMultiSelectMode = useCallback(() => {
+    setMultiSelectMode((prev) => {
+      const next = !prev;
+      if (!next) {
+        setBatchMoreMenuOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectAllBlocks = useCallback(() => {
+    setMultiSelectMode(true);
+    setSelectedBlockIds(textBlockIds);
+    setActiveBlockId(textBlockIds[0] ?? null);
+  }, [textBlockIds]);
+
+  const handleInvertSelection = useCallback(() => {
+    setMultiSelectMode(true);
+    const currentSet = new Set(selectedTextIds);
+    const nextIds = textBlockIds.filter((id) => !currentSet.has(id));
+    setSelectedBlockIds(nextIds);
+    setActiveBlockId(nextIds[0] ?? null);
+  }, [selectedTextIds, textBlockIds]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedBlockIds([]);
+    setActiveBlockId(null);
+    setBatchMoreMenuOpen(false);
+  }, []);
+
+  const handleSelectBlock = useCallback(
+    (blockId: string, event?: React.MouseEvent) => {
+      if (justFinishedMarqueeRef.current) return;
+      setBatchMoreMenuOpen(false);
+
+      // Shift 连续范围勾选
+      if (event?.shiftKey && lastAnchorBlockId) {
+        const a = textBlockIds.indexOf(lastAnchorBlockId);
+        const b = textBlockIds.indexOf(blockId);
+        if (a !== -1 && b !== -1) {
+          const [start, end] = a < b ? [a, b] : [b, a];
+          const rangeIds = textBlockIds.slice(start, end + 1);
+          setMultiSelectMode(true);
+          setSelectedBlockIds((prev) =>
+            multiSelectMode ? Array.from(new Set([...prev, ...rangeIds])) : rangeIds,
+          );
+          setActiveBlockId(blockId);
+          return;
+        }
+      }
+
+      // 多选模式下：单击直接勾选/取消勾选，无需按 Ctrl
+      if (multiSelectMode) {
+        setSelectedBlockIds((prev) => {
+          const next = prev.includes(blockId)
+            ? prev.filter((id) => id !== blockId)
+            : [...prev, blockId];
+          setActiveBlockId(next[next.length - 1] ?? null);
+          return next;
+        });
+        setLastAnchorBlockId(blockId);
+        return;
+      }
+
+      // 常规模式下：Ctrl/Cmd + 单击快捷进入多选模式
+      if (event && (event.ctrlKey || event.metaKey)) {
+        setMultiSelectMode(true);
+        setSelectedBlockIds((prev) => {
+          const base = prev.length > 0 ? prev : activeBlockId ? [activeBlockId] : [];
+          const next = base.includes(blockId)
+            ? base.filter((id) => id !== blockId)
+            : [...base, blockId];
+          setActiveBlockId(next[next.length - 1] ?? null);
+          return next;
+        });
+        setLastAnchorBlockId(blockId);
+        return;
+      }
+
+      setSelectedBlockIds([blockId]);
+      setActiveBlockId(blockId);
+      setLastAnchorBlockId(blockId);
+    },
+    [lastAnchorBlockId, textBlockIds, multiSelectMode, activeBlockId],
+  );
+
+  const handleCanvasMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || viewMode !== 'flow' || !ir || isInlineEditing) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, input, textarea, select, [data-no-marquee="true"]')) return;
+
+      setBatchMoreMenuOpen(false);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const additive = e.ctrlKey || e.metaKey;
+      const baseSelection = additive ? selectedBlockIds : [];
+      marqueeActiveRef.current = true;
+      justFinishedMarqueeRef.current = false;
+
+      const onMouseMove = (moveEvent: MouseEvent) => {
+        if (!marqueeActiveRef.current) return;
+        const dx = Math.abs(moveEvent.clientX - startX);
+        const dy = Math.abs(moveEvent.clientY - startY);
+        if (dx < 6 && dy < 6) return;
+
+        justFinishedMarqueeRef.current = true;
+        setMultiSelectMode(true);
+        const left = Math.min(startX, moveEvent.clientX);
+        const right = Math.max(startX, moveEvent.clientX);
+        const top = Math.min(startY, moveEvent.clientY);
+        const bottom = Math.max(startY, moveEvent.clientY);
+        setMarquee({ startX, startY, curX: moveEvent.clientX, curY: moveEvent.clientY });
+
+        const container = paperScrollRef.current;
+        if (!container) return;
+        const hitIds: string[] = [];
+        container.querySelectorAll<HTMLElement>('[data-selectable-block="true"]').forEach((el) => {
+          const id = el.dataset.blockId;
+          if (!id) return;
+          const bRect = el.getBoundingClientRect();
+          const intersects = !(
+            bRect.right < left ||
+            bRect.left > right ||
+            bRect.bottom < top ||
+            bRect.top > bottom
+          );
+          if (intersects) {
+            hitIds.push(id);
+          }
+        });
+        const nextIds = additive ? Array.from(new Set([...baseSelection, ...hitIds])) : hitIds;
+        setSelectedBlockIds(nextIds);
+        setActiveBlockId(nextIds[0] ?? null);
+      };
+
+      const onMouseUp = () => {
+        marqueeActiveRef.current = false;
+        setMarquee(null);
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+        if (justFinishedMarqueeRef.current) {
+          window.setTimeout(() => {
+            justFinishedMarqueeRef.current = false;
+          }, 40);
+        }
+      };
+
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    },
+    [viewMode, ir, isInlineEditing, selectedBlockIds],
   );
 
   const handleEditBlockContent = useCallback(
@@ -573,7 +780,32 @@ export function App() {
         return;
       }
 
-      if (inInput || !activeBlockId || !ir) {
+      if (e.key === 'Escape' && !inInput) {
+        setBatchMoreMenuOpen(false);
+        if (multiSelectMode || selectedBlockIds.length > 1) {
+          setMultiSelectMode(false);
+          setSelectedBlockIds(activeBlockId ? [activeBlockId] : []);
+        }
+        return;
+      }
+
+      if (
+        !inInput &&
+        ir &&
+        viewMode === 'flow' &&
+        e.key.toLowerCase() === 'm' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        handleToggleMultiSelectMode();
+        return;
+      }
+
+      const effectiveTargetIds =
+        selectedTextIds.length > 0 ? selectedTextIds : activeBlockId ? [activeBlockId] : [];
+      if (inInput || effectiveTargetIds.length === 0 || !ir) {
         return;
       }
 
@@ -588,7 +820,11 @@ export function App() {
       const mapped = roleShortcutMap[e.key.toLowerCase()];
       if (mapped && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        handleRoleChange(activeBlockId, mapped);
+        if (effectiveTargetIds.length > 1) {
+          handleBatchRoleChange(effectiveTargetIds, mapped);
+        } else {
+          handleRoleChange(effectiveTargetIds[0], mapped);
+        }
         return;
       }
 
@@ -606,7 +842,19 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeBlockId, ir, handleRoleChange, handleSplitActive, handleMergeActive]);
+  }, [
+    activeBlockId,
+    selectedBlockIds.length,
+    selectedTextIds,
+    multiSelectMode,
+    viewMode,
+    ir,
+    handleRoleChange,
+    handleBatchRoleChange,
+    handleToggleMultiSelectMode,
+    handleSplitActive,
+    handleMergeActive,
+  ]);
 
   function handleRequestNew() {
     if (ir) {
@@ -621,6 +869,10 @@ export function App() {
     setHistory(EMPTY_HISTORY);
     setSessionDir(undefined);
     setActiveBlockId(null);
+    setSelectedBlockIds([]);
+    setLastAnchorBlockId(null);
+    setMultiSelectMode(false);
+    setBatchMoreMenuOpen(false);
     setViewMode('flow');
     setPreviewMeta(null);
     setDraftText('');
@@ -642,7 +894,11 @@ export function App() {
       const nextIr = applyDefaultsToNewIr(res.ir);
       setHistory(resetHistory(nextIr));
       setSessionDir(res.sessionDir);
-      setActiveBlockId(nextIr.bodyBlocks[0]?.id ?? null);
+      const firstId = nextIr.bodyBlocks[0]?.id ?? null;
+      setActiveBlockId(firstId);
+      setSelectedBlockIds(firstId ? [firstId] : []);
+      setLastAnchorBlockId(firstId);
+      setMultiSelectMode(false);
       setViewMode('flow');
       setPreviewMeta(null);
       setLeftTab('outline');
@@ -671,7 +927,11 @@ export function App() {
       const nextIr = isProject ? res.ir : applyDefaultsToNewIr(res.ir);
       setHistory(resetHistory(nextIr));
       setSessionDir(res.sessionDir);
-      setActiveBlockId(nextIr.bodyBlocks[0]?.id ?? null);
+      const firstId = nextIr.bodyBlocks[0]?.id ?? null;
+      setActiveBlockId(firstId);
+      setSelectedBlockIds(firstId ? [firstId] : []);
+      setLastAnchorBlockId(firstId);
+      setMultiSelectMode(false);
       setViewMode('flow');
       setPreviewMeta(null);
       setLeftTab('outline');
@@ -705,6 +965,47 @@ export function App() {
     }
   }
 
+  async function handleBatchReviewFixes(fixIds: string[], label: string) {
+    if (!ir || fixIds.length === 0) return;
+    if (!api?.applyReviewFixesBatch && !api?.applyReviewFix) return;
+    setBusyLabel(`正在批量采纳${label}…`);
+    try {
+      if (api.applyReviewFixesBatch) {
+        const res = await api.applyReviewFixesBatch(ir, fixIds, 'accept');
+        commitIrChange(res.ir);
+        setStatusTone('ok');
+        setStatusMessage(`已一键采纳${label}全部 ${res.appliedCount} 项建议（单步可撤）`);
+      } else if (api.applyReviewFix) {
+        let currentIr = ir;
+        let applied = 0;
+        for (const fixId of fixIds) {
+          const res = await api.applyReviewFix(currentIr, fixId, 'accept');
+          currentIr = res.ir;
+          applied += 1;
+        }
+        commitIrChange(currentIr);
+        setStatusTone('ok');
+        setStatusMessage(`已一键采纳${label}全部 ${applied} 项建议（单步可撤）`);
+      }
+    } catch (err) {
+      setStatusTone('error');
+      setStatusMessage(formatIpcError(err, '批量采纳建议失败'));
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  function handleAcceptCategoryFixes(categoryId: SuggestionCategoryId, fixIds: string[]) {
+    const catName =
+      SUGGESTION_CATEGORIES.find((c) => c.id === categoryId)?.name ?? '该分类';
+    void handleBatchReviewFixes(fixIds, `「${catName}」`);
+  }
+
+  function handleAcceptSelectedRegionFixes() {
+    if (selectedPendingFixIds.length === 0) return;
+    void handleBatchReviewFixes(selectedPendingFixIds, `所选区域`);
+  }
+
   function scrollBlockIntoAlignedView(blockId: string, anchorClientY?: number) {
     const el = document.querySelector(`[data-block-id="${blockId}"]`);
     if (!el) return;
@@ -730,6 +1031,8 @@ export function App() {
 
   function handleJumpToBlock(blockId: string, anchorClientY?: number) {
     setActiveBlockId(blockId);
+    setSelectedBlockIds([blockId]);
+    setLastAnchorBlockId(blockId);
     if (viewMode === 'paginated') {
       setViewMode('flow');
       window.requestAnimationFrame(() => scrollBlockIntoAlignedView(blockId, anchorClientY));
@@ -867,9 +1170,6 @@ export function App() {
     }
   }
 
-  const activeProfile = profiles.find((p) => p.profileId === activeProfileId);
-  const activeProfileName = activeProfile?.displayName ?? '党政机关公文（GB/T 9704-2012）';
-  const activeStructureMode = activeProfile?.structureMode;
   const hasMissingFonts = Boolean(envInfo && !envInfo.allRequiredFontsInstalled);
 
   return (
@@ -1060,10 +1360,12 @@ export function App() {
               <ReviewPanel
                 blocks={blocks}
                 reviewFixes={reviewFixes}
+                userExplicitEditsCount={ir?.userExplicitEditsCount ?? 0}
                 activeBlockId={activeBlockId}
                 disabled={Boolean(busyLabel)}
                 onJumpToBlock={handleJumpToBlock}
                 onHandleFix={(fixId, action) => void handleReviewFix(fixId, action)}
+                onAcceptCategoryFixes={handleAcceptCategoryFixes}
               />
             )}
 
@@ -1098,52 +1400,220 @@ export function App() {
 
         <main className="flex flex-1 flex-col overflow-hidden">
           {ir && (
-            <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#CBD5E1] bg-white px-6 text-xs">
-              <div className="flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => void handleSwitchViewMode('flow')}
-                  className={`min-w-[84px] rounded px-2.5 py-1 font-medium ${
-                    viewMode === 'flow' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
-                  }`}
-                >
-                  流式 A4
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(busyLabel)}
-                  onClick={() => void handleSwitchViewMode('paginated')}
-                  className={`min-w-[100px] rounded px-2.5 py-1 font-medium disabled:opacity-40 ${
-                    viewMode === 'paginated' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
-                  }`}
-                >
-                  真实分页预览
-                </button>
+            <div
+              data-no-marquee="true"
+              className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[#CBD5E1] bg-white px-5 text-xs"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-1 rounded border border-[#CBD5E1] bg-[#FAF9F6] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleSwitchViewMode('flow')}
+                    className={`min-w-[84px] rounded px-2.5 py-1 font-medium ${
+                      viewMode === 'flow' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
+                    }`}
+                  >
+                    流式 A4
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyLabel)}
+                    onClick={() => void handleSwitchViewMode('paginated')}
+                    className={`min-w-[100px] rounded px-2.5 py-1 font-medium disabled:opacity-40 ${
+                      viewMode === 'paginated' ? 'bg-[#1E293B] text-white' : 'text-[#334155]'
+                    }`}
+                  >
+                    真实分页预览
+                  </button>
+                </div>
+
+                {viewMode === 'flow' && (
+                  <button
+                    type="button"
+                    data-testid="toggle-multiselect-btn"
+                    onClick={handleToggleMultiSelectMode}
+                    className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      multiSelectMode
+                        ? 'border-[#1E293B] bg-[#1E293B] text-white'
+                        : 'border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#FAF9F6]'
+                    }`}
+                  >
+                    {multiSelectMode ? '退出多选 (Esc)' : '多选模式 (M)'}
+                  </button>
+                )}
               </div>
 
-              {previewMeta && viewMode === 'paginated' && (
-                <span
-                  data-testid="pagination-summary"
-                  className={
-                    previewMeta.isOddPages ? 'font-medium text-[#B91C1C]' : 'text-[#334155]'
-                  }
-                >
-                  共 {previewMeta.pageCount} 页
-                  {previewMeta.isOddPages ? ' · 奇数页（双面装订请注意末页留白）' : ''}
+              {viewMode === 'flow' ? (
+                <span className="truncate text-[11px] text-[#64748B]">
+                  {multiSelectMode
+                    ? '多选模式：单击勾选/取消，支持鼠标画框与 Shift 连选'
+                    : '按住左键在纸面画框可批量勾选执行区域 · 双击文字行内编辑'}
                 </span>
+              ) : (
+                previewMeta && (
+                  <span
+                    data-testid="pagination-summary"
+                    className={
+                      previewMeta.isOddPages ? 'font-medium text-[#B91C1C]' : 'text-[#334155]'
+                    }
+                  >
+                    共 {previewMeta.pageCount} 页
+                    {previewMeta.isOddPages ? ' · 奇数页（双面装订请注意末页留白）' : ''}
+                  </span>
+                )
               )}
+            </div>
+          )}
+
+          {ir && viewMode === 'flow' && (multiSelectMode || selectedTextIds.length > 1) && (
+            <div
+              data-no-marquee="true"
+              data-testid="batch-action-bar"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#1E293B]/25 bg-[#FAF9F6] px-5 py-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  data-testid="batch-selected-count"
+                  className={`rounded px-2 py-0.5 font-medium ${
+                    selectedTextIds.length > 0
+                      ? 'bg-[#B91C1C] text-white'
+                      : 'bg-[#E2E8F0] text-[#475569]'
+                  }`}
+                >
+                  已勾选 {selectedTextIds.length} 段
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSelectAllBlocks}
+                  className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] text-[#334155] hover:bg-[#F1F5F9]"
+                >
+                  全选
+                </button>
+                <button
+                  type="button"
+                  onClick={handleInvertSelection}
+                  className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] text-[#334155] hover:bg-[#F1F5F9]"
+                >
+                  反选
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedTextIds.length === 0}
+                  onClick={handleClearSelection}
+                  className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-40"
+                >
+                  清空勾选
+                </button>
+
+                <span className="mx-1 h-3.5 w-px bg-[#CBD5E1]" aria-hidden="true" />
+
+                {(isRegulationStructure(activeProfileId, activeStructureMode)
+                  ? ([
+                      { role: 'body', label: '款/正文 [0]' },
+                      { role: 'h1', label: '章标题 [1]' },
+                      { role: 'h2', label: '节标题 [2]' },
+                      { role: 'numbered_point', label: '条文' },
+                      { role: 'h3', label: '项（一） [3]' },
+                      { role: 'h4', label: '目 1. [4]' },
+                    ] as { role: BlockRole; label: string }[])
+                  : ([
+                      { role: 'body', label: '正文 [0]' },
+                      { role: 'h1', label: '一级 [1]' },
+                      { role: 'h2', label: '二级 [2]' },
+                      { role: 'h3', label: '三级 [3]' },
+                      { role: 'h4', label: '四级 [4]' },
+                      { role: 'numbered_point', label: '序号要点' },
+                      { role: 'dash_point', label: '破折号要点' },
+                    ] as { role: BlockRole; label: string }[])
+                ).map((btn) => (
+                  <button
+                    key={btn.role}
+                    type="button"
+                    disabled={selectedTextIds.length === 0}
+                    data-testid={`batch-role-${btn.role}`}
+                    onClick={() => handleBatchRoleChange(selectedTextIds, btn.role)}
+                    className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-medium text-[#1E293B] hover:border-[#1E293B] hover:bg-[#F1F5F9] disabled:opacity-40"
+                  >
+                    {btn.label}
+                  </button>
+                ))}
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    disabled={selectedTextIds.length === 0}
+                    onClick={() => setBatchMoreMenuOpen((v) => !v)}
+                    className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-40"
+                  >
+                    更多角色 ▾
+                  </button>
+                  {batchMoreMenuOpen && (
+                    <div className="absolute left-0 top-full z-40 mt-1 w-64 rounded border border-[#CBD5E1] bg-white p-2 shadow-sm">
+                      <div className="grid grid-cols-2 gap-2">
+                        {getRoleGroupsForProfile(activeProfileId, activeStructureMode).map(
+                          (group) => (
+                            <div key={group.id}>
+                              <div className="mb-1 border-b border-[#CBD5E1] px-1.5 pb-1 text-[10px] font-semibold text-[#64748B]">
+                                {group.title}
+                              </div>
+                              <div className="space-y-0.5">
+                                {group.options.map((opt) => (
+                                  <button
+                                    key={opt.role}
+                                    type="button"
+                                    onClick={() => handleBatchRoleChange(selectedTextIds, opt.role)}
+                                    className="block w-full rounded px-1.5 py-1 text-left text-[11px] text-[#1E293B] hover:bg-[#FAF9F6]"
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ),
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {selectedPendingFixIds.length > 0 && (
+                  <>
+                    <span className="mx-1 h-3.5 w-px bg-[#CBD5E1]" aria-hidden="true" />
+                    <button
+                      type="button"
+                      disabled={Boolean(busyLabel)}
+                      data-testid="accept-selected-fixes-btn"
+                      onClick={handleAcceptSelectedRegionFixes}
+                      className="rounded bg-[#B91C1C] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#991B1B] disabled:opacity-40"
+                    >
+                      采纳选区建议 ({selectedPendingFixIds.length})
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
           <div
             ref={paperScrollRef}
             data-testid="paper-scroll-container"
-            className="flex-1 overflow-y-auto py-8 pl-28 pr-8"
+            onMouseDown={handleCanvasMouseDown}
+            onClick={() => {
+              if (!justFinishedMarqueeRef.current && !multiSelectMode) {
+                setBatchMoreMenuOpen(false);
+                if (selectedBlockIds.length > 1) {
+                  setSelectedBlockIds(activeBlockId ? [activeBlockId] : []);
+                }
+              }
+            }}
+            className={`relative flex-1 overflow-y-auto py-8 pl-28 pr-8 ${marquee ? 'select-none' : ''}`}
           >
             <PaperCanvas
               ir={ir}
               blocks={blocks}
               activeBlockId={activeBlockId}
+              selectedBlockIds={selectedBlockIds}
+              multiSelectMode={multiSelectMode}
               structureMode={activeStructureMode}
               draftText={draftText}
               busy={Boolean(busyLabel)}
@@ -1152,11 +1622,25 @@ export function App() {
               onChangeDraftText={setDraftText}
               onIngestText={() => void handleIngestText()}
               onOpenFile={() => void handleOpenFile()}
-              onSelectBlock={setActiveBlockId}
+              onSelectBlock={handleSelectBlock}
               onRoleChange={handleRoleChange}
               onEditBlockContent={handleEditBlockContent}
               onMoveFooterStamp={(dir) => handleMoveFooterStamp(dir)}
+              onEditingChange={setIsInlineEditing}
             />
+
+            {marquee && (
+              <div
+                data-testid="marquee-box"
+                className="pointer-events-none fixed z-50 border border-[#1E293B] bg-[#1E293B]/10"
+                style={{
+                  left: Math.min(marquee.startX, marquee.curX),
+                  top: Math.min(marquee.startY, marquee.curY),
+                  width: Math.abs(marquee.curX - marquee.startX),
+                  height: Math.abs(marquee.curY - marquee.startY),
+                }}
+              />
+            )}
           </div>
         </main>
 

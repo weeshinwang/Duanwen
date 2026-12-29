@@ -22,7 +22,7 @@ use duanwen_core::profile::{
     get_builtin_profile, is_builtin_profile_id, load_builtin_profiles, load_custom_profile_file,
     parse_custom_profile_str, RegulationProfile,
 };
-use duanwen_core::review::apply_review_fix;
+use duanwen_core::review::{apply_review_fix, apply_review_fixes_batch};
 use duanwen_core::storage::{open_gdoc_snapshot, save_gdoc_snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -320,6 +320,9 @@ impl<W: PlatformWorker> DaemonServer<W> {
             "doc.save_snapshot" => self.handle_save_snapshot(req.id, req.params),
             "doc.open_snapshot" => self.handle_open_snapshot(req.id, req.params),
             "doc.apply_review_fix" => self.handle_apply_review_fix(req.id, req.params),
+            "doc.apply_review_fixes_batch" => {
+                self.handle_apply_review_fixes_batch(req.id, req.params)
+            }
             "attachment.add" => self.handle_attachment_add(req.id, req.params),
             "attachment.sync" => self.handle_attachment_sync(req.id, req.params),
             "doc.preview_pages" => self.handle_preview_pages(req.id, req.params),
@@ -812,6 +815,37 @@ impl<W: PlatformWorker> DaemonServer<W> {
             Ok(()) => JsonRpcResponse::ok(id, json!({ "ir": parsed.ir })),
             Err(e) => JsonRpcResponse::err(id, -32015, e.to_string(), None),
         }
+    }
+
+    fn handle_apply_review_fixes_batch(&self, id: Value, params: Value) -> JsonRpcResponse {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ApplyReviewFixesBatchParams {
+            ir: OfficialDocumentIR,
+            fix_ids: Vec<String>,
+            action: String,
+        }
+        let mut parsed: ApplyReviewFixesBatchParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        let accept = match parsed.action.as_str() {
+            "accept" => true,
+            "ignore" => false,
+            other => {
+                return JsonRpcResponse::err(
+                    id,
+                    -32602,
+                    format!("无效操作类型：{other}，仅支持 accept 或 ignore"),
+                    None,
+                );
+            }
+        };
+        let applied_count = apply_review_fixes_batch(&mut parsed.ir, &parsed.fix_ids, accept);
+        JsonRpcResponse::ok(
+            id,
+            json!({ "ir": parsed.ir, "appliedCount": applied_count }),
+        )
     }
 
     fn handle_attachment_add(&self, id: Value, params: Value) -> JsonRpcResponse {

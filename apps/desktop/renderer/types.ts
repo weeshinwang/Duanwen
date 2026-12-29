@@ -281,6 +281,11 @@ export interface DuanwenApi {
     fixId: string,
     action: 'accept' | 'ignore',
   ): Promise<{ ir: OfficialDocumentIR }>;
+  applyReviewFixesBatch?(
+    ir: OfficialDocumentIR,
+    fixIds: string[],
+    action: 'accept' | 'ignore',
+  ): Promise<{ ir: OfficialDocumentIR; appliedCount: number }>;
   reclassifyDocument?(
     ir: OfficialDocumentIR,
     profileId: string,

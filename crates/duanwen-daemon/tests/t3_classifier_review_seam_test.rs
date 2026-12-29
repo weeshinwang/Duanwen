@@ -234,3 +234,79 @@ fn diagnostics_and_all_6_review_fixes_are_strictly_readonly_until_opt_in_accept(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn batch_accept_review_fixes_handles_same_block_chained_fixes_and_exports() {
+    let dir = std::env::temp_dir().join(format!(
+        "duanwen_batch_review_{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_docx = dir.join("batch_after.docx");
+
+    let server = DaemonServer::new(FallbackPlatformWorker);
+    // 同一段落同时触发“半角括号转全角”与“移除标题末尾标点”，另有一段触发“发文字号六角括号”
+    let raw = "\
+关于开展年度检查的通知
+(一)各级标题格式要求。
+请按中办发[2026]18号要求落实。";
+
+    let res = send_ndjson(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "doc.ingest",
+            "params": { "sourceType": "clipboard", "text": raw }
+        })],
+    );
+    assert!(res[0].error.is_none());
+    let ir = res[0].result.as_ref().unwrap()["ir"].clone();
+    let fix_ids: Vec<String> = ir["reviewFixes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            matches!(
+                f["ruleType"].as_str(),
+                Some("halfwidth_to_fullwidth_parens" | "strip_heading_trailing_punct" | "doc_year_brackets")
+            )
+        })
+        .map(|f| f["fixId"].as_str().unwrap().to_string())
+        .collect();
+    assert!(fix_ids.len() >= 3, "expected at least 3 punctuation fixes, got {:?}", fix_ids);
+
+    let batch_res = send_ndjson(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "doc.apply_review_fixes_batch",
+            "params": {
+                "ir": ir,
+                "fixIds": fix_ids,
+                "action": "accept"
+            }
+        })],
+    );
+    assert!(batch_res[0].error.is_none(), "{:?}", batch_res[0].error);
+    let payload = batch_res[0].result.as_ref().unwrap();
+    assert_eq!(payload["appliedCount"].as_u64().unwrap(), fix_ids.len() as u64);
+    let updated_ir = &payload["ir"];
+    assert_eq!(updated_ir["bodyBlocks"][1]["content"], "（一）各级标题格式要求");
+    assert_eq!(updated_ir["bodyBlocks"][2]["content"], "请按中办发〔2026〕18号要求落实。");
+
+    let exp = send_ndjson(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 33,
+            "method": "doc.export",
+            "params": { "ir": updated_ir, "outputPath": out_docx.to_string_lossy() }
+        })],
+    );
+    assert!(exp[0].error.is_none(), "batch export failed: {:?}", exp[0].error);
+    assert!(out_docx.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -74,8 +74,22 @@ describe('T6 工程快照往返、崩溃草稿恢复与无痕模式', () => {
       expect(mockApi.saveProject).toHaveBeenCalledTimes(1);
     });
 
+    // 默认已开启隐私无痕模式
+    expect(screen.getByTestId('incognito-indicator')).toHaveTextContent('无痕');
+
     await user.click(screen.getByRole('button', { name: '设置' }));
-    await user.click(screen.getByLabelText('无痕模式'));
+    const incognitoCheckbox = screen.getByLabelText('无痕模式') as HTMLInputElement;
+    expect(incognitoCheckbox.checked).toBe(true);
+
+    // 关闭无痕模式
+    await user.click(incognitoCheckbox);
+    await waitFor(() => {
+      expect(mockApi.setIncognito).toHaveBeenCalledWith(false);
+    });
+    expect(screen.queryByTestId('incognito-indicator')).not.toBeInTheDocument();
+
+    // 重新开启无痕模式
+    await user.click(incognitoCheckbox);
     await waitFor(() => {
       expect(mockApi.setIncognito).toHaveBeenCalledWith(true);
     });

@@ -15,7 +15,7 @@ const sessionsRoot = path.join(os.tmpdir(), 'duanwen-sessions');
 const gpuCrashMarker = path.join(os.tmpdir(), 'duanwen-gpu-crash.flag');
 const currentSessionId = crypto.randomUUID();
 const currentSessionDir = path.join(sessionsRoot, currentSessionId);
-let incognitoMode = false;
+let incognitoMode = true;
 
 function getAutosaveDir(): string {
   return path.join(app.getPath('userData'), 'autosave');
@@ -174,6 +174,12 @@ function registerIpcHandlers(): void {
     'duanwen:apply-review-fix',
     (_event, ir: unknown, fixId: string, action: 'accept' | 'ignore') =>
       daemon.call('doc.apply_review_fix', { ir, fixId, action }),
+  );
+
+  ipcMain.handle(
+    'duanwen:apply-review-fixes-batch',
+    (_event, ir: unknown, fixIds: string[], action: 'accept' | 'ignore') =>
+      daemon.call('doc.apply_review_fixes_batch', { ir, fixIds, action }),
   );
 
   ipcMain.handle('duanwen:reclassify-doc', (_event, ir: unknown, profileId: string) =>

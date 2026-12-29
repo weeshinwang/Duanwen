@@ -32,6 +32,8 @@ const duanwenApi = {
   pickTxtFile: () => ipcRenderer.invoke('duanwen:pick-txt-file'),
   applyReviewFix: (ir: unknown, fixId: string, action: 'accept' | 'ignore') =>
     ipcRenderer.invoke('duanwen:apply-review-fix', ir, fixId, action),
+  applyReviewFixesBatch: (ir: unknown, fixIds: string[], action: 'accept' | 'ignore') =>
+    ipcRenderer.invoke('duanwen:apply-review-fixes-batch', ir, fixIds, action),
   reclassifyDocument: (ir: unknown, profileId: string) =>
     ipcRenderer.invoke('duanwen:reclassify-doc', ir, profileId),
   saveProject: (ir: unknown, sessionDir?: string) =>
