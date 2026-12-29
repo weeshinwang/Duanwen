@@ -1,5 +1,5 @@
 import React from 'react';
-import { REGULATION_PROFILE_ID } from '../roles';
+import { isRegulationStructure } from '../roles';
 import type { BlockRole, BodyBlock, TextBlock } from '../types';
 
 const OUTLINE_ROLES: Set<BlockRole> = new Set([
@@ -37,6 +37,7 @@ interface OutlinePanelProps {
   blocks: BodyBlock[];
   activeBlockId: string | null;
   profileId?: string;
+  structureMode?: string;
   onJumpToBlock: (blockId: string, anchorClientY?: number) => void;
 }
 
@@ -44,10 +45,12 @@ export function OutlinePanel({
   blocks,
   activeBlockId,
   profileId,
+  structureMode,
   onJumpToBlock,
 }: OutlinePanelProps) {
-  const allowedRoles =
-    profileId === REGULATION_PROFILE_ID ? REGULATION_OUTLINE_ROLES : OUTLINE_ROLES;
+  const allowedRoles = isRegulationStructure(profileId, structureMode)
+    ? REGULATION_OUTLINE_ROLES
+    : OUTLINE_ROLES;
   const headings = blocks.filter(
     (b): b is TextBlock => b.kind === 'text' && allowedRoles.has(b.role),
   );

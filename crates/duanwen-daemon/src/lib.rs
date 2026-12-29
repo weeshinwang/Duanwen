@@ -3,11 +3,13 @@ pub mod worker;
 
 use duanwen_core::attachments::{inspect_and_stage_attachment, sync_attachment_list_block};
 use duanwen_core::classifier::{BlockClassifier, DeterministicClassifier, RawParagraphHint};
-use duanwen_core::ingest::docx::ingest_docx_file;
-use duanwen_core::ingest::markdown::{ingest_markdown_file, ingest_markdown_str};
+use duanwen_core::ingest::docx::ingest_docx_file_with_profile;
+use duanwen_core::ingest::markdown::{
+    ingest_markdown_file_with_profile, ingest_markdown_str_with_profile,
+};
 use duanwen_core::ingest::{
-    default_session_dir, ingest_plain_text, ingest_txt_file, PlainTextIngestOptions,
-    DEFAULT_PROFILE_ID,
+    default_session_dir, ingest_plain_text_with_profile, ingest_txt_file_with_profile,
+    PlainTextIngestOptions, DEFAULT_PROFILE_ID,
 };
 use duanwen_core::integrity::IntegrityReport;
 use duanwen_core::ir::{BodyBlock, OfficialDocumentIR, SourceType};
@@ -17,8 +19,8 @@ use duanwen_core::ooxml::{
 use export_attachments::{finalize_package_artifacts, prepare_attachments_for_merged_export};
 use duanwen_core::platform::{PdfExportMeta, PlatformWorker};
 use duanwen_core::profile::{
-    get_builtin_profile, load_builtin_profiles, load_custom_profile_file, parse_custom_profile_str,
-    RegulationProfile,
+    get_builtin_profile, is_builtin_profile_id, load_builtin_profiles, load_custom_profile_file,
+    parse_custom_profile_str, RegulationProfile,
 };
 use duanwen_core::review::apply_review_fix;
 use duanwen_core::storage::{open_gdoc_snapshot, save_gdoc_snapshot};
@@ -165,17 +167,95 @@ struct ProfileImportParams {
     format: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileDeleteParams {
+    profile_id: String,
+}
+
+fn serialize_profile_entry(profile: &RegulationProfile, is_builtin: bool) -> Value {
+    let mut val = serde_json::to_value(profile).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("isBuiltin".to_string(), json!(is_builtin));
+        obj.insert(
+            "structureMode".to_string(),
+            json!(profile.effective_structure_mode()),
+        );
+    }
+    val
+}
+
+fn load_persisted_profiles(dir: &PathBuf) -> HashMap<String, RegulationProfile> {
+    let mut loaded = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return loaded;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !matches!(ext.to_ascii_lowercase().as_str(), "json" | "toml") {
+            continue;
+        }
+        if let Ok(profile) = load_custom_profile_file(&path) {
+            if !is_builtin_profile_id(&profile.profile_id) {
+                loaded.insert(profile.profile_id.clone(), profile);
+            }
+        }
+    }
+    loaded
+}
+
 pub struct DaemonServer<W: PlatformWorker> {
     worker: W,
     custom_profiles: Mutex<HashMap<String, RegulationProfile>>,
+    custom_profiles_dir: Option<PathBuf>,
 }
 
 impl<W: PlatformWorker> DaemonServer<W> {
     pub fn new(worker: W) -> Self {
+        let env_dir = std::env::var("DUANWEN_PROFILES_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        Self::with_profiles_dir(worker, env_dir)
+    }
+
+    pub fn with_profiles_dir(worker: W, custom_profiles_dir: Option<PathBuf>) -> Self {
+        let loaded = custom_profiles_dir
+            .as_ref()
+            .map(load_persisted_profiles)
+            .unwrap_or_default();
         Self {
             worker,
-            custom_profiles: Mutex::new(HashMap::new()),
+            custom_profiles: Mutex::new(loaded),
+            custom_profiles_dir,
         }
+    }
+
+    fn persist_custom_profile(&self, profile: &RegulationProfile) -> Result<(), String> {
+        let Some(ref dir) = self.custom_profiles_dir else {
+            return Ok(());
+        };
+        std::fs::create_dir_all(dir).map_err(|e| format!("创建规范目录失败：{e}"))?;
+        let dest = dir.join(format!("{}.json", profile.profile_id));
+        let payload = serde_json::to_string_pretty(profile)
+            .map_err(|e| format!("序列化规范失败：{e}"))?;
+        std::fs::write(&dest, payload).map_err(|e| format!("写入规范文件失败：{e}"))?;
+        Ok(())
+    }
+
+    fn remove_persisted_profile(&self, profile_id: &str) {
+        let Some(ref dir) = self.custom_profiles_dir else {
+            return;
+        };
+        let _ = std::fs::remove_file(dir.join(format!("{profile_id}.json")));
+        let _ = std::fs::remove_file(dir.join(format!("{profile_id}.toml")));
     }
 
     fn resolve_profile(&self, profile_id: &str) -> Result<RegulationProfile, String> {
@@ -234,6 +314,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
             "font.install_user" => self.handle_font_install_user(req.id, req.params),
             "profile.list" => self.handle_profile_list(req.id),
             "profile.import" => self.handle_profile_import(req.id, req.params),
+            "profile.delete" => self.handle_profile_delete(req.id, req.params),
             "doc.ingest" => self.handle_doc_ingest(req.id, req.params),
             "doc.reclassify" => self.handle_doc_reclassify(req.id, req.params),
             "doc.save_snapshot" => self.handle_save_snapshot(req.id, req.params),
@@ -297,12 +378,20 @@ impl<W: PlatformWorker> DaemonServer<W> {
     }
 
     fn handle_profile_list(&self, id: Value) -> JsonRpcResponse {
-        let mut presets = match load_builtin_profiles() {
+        let builtins = match load_builtin_profiles() {
             Ok(b) => b.presets,
             Err(e) => return JsonRpcResponse::err(id, -32001, e.to_string(), None),
         };
+        let mut presets: Vec<Value> = builtins
+            .iter()
+            .map(|p| serialize_profile_entry(p, true))
+            .collect();
         if let Ok(guard) = self.custom_profiles.lock() {
-            presets.extend(guard.values().cloned());
+            let mut custom_list: Vec<&RegulationProfile> = guard.values().collect();
+            custom_list.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
+            for p in custom_list {
+                presets.push(serialize_profile_entry(p, false));
+            }
         }
         JsonRpcResponse::ok(id, json!({ "presets": presets }))
     }
@@ -327,13 +416,52 @@ impl<W: PlatformWorker> DaemonServer<W> {
 
         match profile {
             Ok(p) => {
+                if is_builtin_profile_id(&p.profile_id) {
+                    return JsonRpcResponse::err(
+                        id,
+                        -32003,
+                        format!(
+                            "不能覆盖内置规范 ID「{}」，请为自定义规范修改 profileId",
+                            p.profile_id
+                        ),
+                        None,
+                    );
+                }
+                if let Err(err) = self.persist_custom_profile(&p) {
+                    return JsonRpcResponse::err(id, -32003, err, None);
+                }
                 if let Ok(mut guard) = self.custom_profiles.lock() {
                     guard.insert(p.profile_id.clone(), p.clone());
                 }
-                JsonRpcResponse::ok(id, json!({ "profile": p }))
+                JsonRpcResponse::ok(id, json!({ "profile": serialize_profile_entry(&p, false) }))
             }
             Err(e) => JsonRpcResponse::err(id, -32003, e.to_string(), None),
         }
+    }
+
+    fn handle_profile_delete(&self, id: Value, params: Value) -> JsonRpcResponse {
+        let parsed: ProfileDeleteParams = match serde_json::from_value(params) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32602, format!("参数无效：{e}"), None),
+        };
+        if is_builtin_profile_id(&parsed.profile_id) {
+            return JsonRpcResponse::err(
+                id,
+                -32003,
+                "内置规范不可删除".to_string(),
+                None,
+            );
+        }
+        let removed = if let Ok(mut guard) = self.custom_profiles.lock() {
+            guard.remove(&parsed.profile_id).is_some()
+        } else {
+            false
+        };
+        self.remove_persisted_profile(&parsed.profile_id);
+        JsonRpcResponse::ok(
+            id,
+            json!({ "deleted": removed, "profileId": parsed.profile_id }),
+        )
     }
 
     fn handle_doc_ingest(&self, id: Value, params: Value) -> JsonRpcResponse {
@@ -343,6 +471,11 @@ impl<W: PlatformWorker> DaemonServer<W> {
         };
 
         let session_override = parsed.session_dir.map(PathBuf::from);
+        let profile_id = parsed.profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID);
+        let profile = match self.resolve_profile(profile_id) {
+            Ok(p) => p,
+            Err(e) => return JsonRpcResponse::err(id, -32010, format!("规范预设无效：{e}"), None),
+        };
         match parsed.source_type.as_str() {
             "doc" => {
                 let Some(ref fp) = parsed.file_path else {
@@ -366,10 +499,10 @@ impl<W: PlatformWorker> DaemonServer<W> {
                         }
                     }
                     if is_zip_docx(&src_path) {
-                        return match ingest_docx_file(
+                        return match ingest_docx_file_with_profile(
                             &src_path,
                             session_override,
-                            parsed.profile_id.as_deref(),
+                            &profile,
                             parsed.allow_strip_leading_layout_indent,
                             parsed.incognito,
                         ) {
@@ -408,10 +541,10 @@ impl<W: PlatformWorker> DaemonServer<W> {
                         Some(json!({ "kind": "DOC_CONVERSION_UNAVAILABLE" })),
                     );
                 }
-                let ingest_res = ingest_docx_file(
+                let ingest_res = ingest_docx_file_with_profile(
                     &temp_docx,
                     session_override,
-                    parsed.profile_id.as_deref(),
+                    &profile,
                     parsed.allow_strip_leading_layout_indent,
                     parsed.incognito,
                 );
@@ -442,10 +575,10 @@ impl<W: PlatformWorker> DaemonServer<W> {
                         None,
                     );
                 };
-                match ingest_docx_file(
+                match ingest_docx_file_with_profile(
                     &PathBuf::from(fp),
                     session_override,
-                    parsed.profile_id.as_deref(),
+                    &profile,
                     parsed.allow_strip_leading_layout_indent,
                     parsed.incognito,
                 ) {
@@ -461,17 +594,17 @@ impl<W: PlatformWorker> DaemonServer<W> {
             }
             "md" => {
                 let res = if let Some(ref fp) = parsed.file_path {
-                    ingest_markdown_file(
+                    ingest_markdown_file_with_profile(
                         &PathBuf::from(fp),
-                        parsed.profile_id.as_deref(),
+                        &profile,
                         parsed.allow_strip_leading_layout_indent,
                         parsed.incognito,
                     )
                 } else if let Some(ref text) = parsed.text {
-                    ingest_markdown_str(
+                    ingest_markdown_str_with_profile(
                         text,
                         parsed.original_file_name,
-                        parsed.profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID),
+                        &profile,
                         parsed.allow_strip_leading_layout_indent,
                         parsed.incognito,
                     )
@@ -503,9 +636,9 @@ impl<W: PlatformWorker> DaemonServer<W> {
                         None,
                     );
                 };
-                match ingest_txt_file(
+                match ingest_txt_file_with_profile(
                     &PathBuf::from(fp),
-                    parsed.profile_id.as_deref(),
+                    &profile,
                     parsed.allow_strip_leading_layout_indent,
                     parsed.incognito,
                 ) {
@@ -528,14 +661,13 @@ impl<W: PlatformWorker> DaemonServer<W> {
                         None,
                     );
                 };
-                match ingest_plain_text(
+                match ingest_plain_text_with_profile(
                     text,
+                    &profile,
                     PlainTextIngestOptions {
                         source_type: SourceType::Clipboard,
                         original_file_name: parsed.original_file_name,
-                        profile_id: parsed
-                            .profile_id
-                            .unwrap_or_else(|| DEFAULT_PROFILE_ID.to_string()),
+                        profile_id: profile.profile_id.clone(),
                         allow_strip_leading_layout_indent: parsed.allow_strip_leading_layout_indent,
                         incognito: parsed.incognito,
                     },
@@ -631,7 +763,7 @@ impl<W: PlatformWorker> DaemonServer<W> {
             })
             .collect();
 
-        let classifier = DeterministicClassifier::for_profile(&profile.profile_id, false);
+        let classifier = DeterministicClassifier::for_profile_spec(&profile, false);
         let mut classified = classifier.classify(&hints);
         let mut id_remap: HashMap<String, String> = HashMap::new();
         for (&blk_idx, next_blk) in text_indices.iter().zip(classified.blocks.into_iter()) {

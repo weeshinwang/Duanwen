@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   computeSignatureRightEm,
+  isRegulationStructure,
   isRegulationTocHeading,
   paperClassForRole,
-  REGULATION_PROFILE_ID,
   splitRegulationArticlePrefix,
 } from '../roles';
 import type {
@@ -58,8 +58,9 @@ function renderInlineSpans(content: string, spans?: InlineSpan[]): React.ReactNo
 function renderRegulationTextContent(
   block: TextBlock,
   profileId?: string,
+  structureMode?: string,
 ): React.ReactNode {
-  if (profileId === REGULATION_PROFILE_ID && block.role === 'numbered_point') {
+  if (isRegulationStructure(profileId, structureMode) && block.role === 'numbered_point') {
     const split = splitRegulationArticlePrefix(block.content);
     if (split) {
       const [marker, rest] = split;
@@ -86,6 +87,7 @@ interface PaperCanvasProps {
   ir: OfficialDocumentIR | null;
   blocks: BodyBlock[];
   activeBlockId: string | null;
+  structureMode?: string;
   draftText: string;
   busy: boolean;
   viewMode: 'flow' | 'paginated';
@@ -103,6 +105,7 @@ export function PaperCanvas({
   ir,
   blocks,
   activeBlockId,
+  structureMode,
   draftText,
   busy,
   viewMode,
@@ -121,7 +124,7 @@ export function PaperCanvas({
   const profileId = ir?.profileId;
 
   const tocEntryIndices = new Set<number>();
-  if (profileId === REGULATION_PROFILE_ID) {
+  if (isRegulationStructure(profileId, structureMode)) {
     let inToc = false;
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
@@ -200,6 +203,7 @@ export function PaperCanvas({
           profileId,
           isTocEntry,
           block.content,
+          structureMode,
         );
         return (
           <div
@@ -214,6 +218,7 @@ export function PaperCanvas({
               blockId={block.id}
               role={block.role}
               profileId={profileId}
+              structureMode={structureMode}
               isActive={isActive}
               onSelectRole={(nextRoleVal) => onRoleChange(block.id, nextRoleVal)}
             />
@@ -253,7 +258,7 @@ export function PaperCanvas({
                 style={signatureStyle}
                 className={`text-[#1E293B] ${paperCls}`}
               >
-                {renderRegulationTextContent(block, profileId)}
+                {renderRegulationTextContent(block, profileId, structureMode)}
               </p>
             )}
             {hasTrackChange && (

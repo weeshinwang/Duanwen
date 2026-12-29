@@ -36,12 +36,16 @@ const DEFAULT_PROFILES: ProfileSummary[] = [
   {
     profileId: DEFAULT_PROFILE_ID,
     displayName: '党政机关公文（GB/T 9704-2012）',
+    isBuiltin: true,
+    structureMode: 'official',
     headerBlockDefaultEnabled: true,
     footerStampDefaultEnabled: true,
   },
   {
     profileId: 'regulation-writing-spec',
     displayName: '制度编写规范',
+    isBuiltin: true,
+    structureMode: 'regulation',
     headerBlockDefaultEnabled: false,
     footerStampDefaultEnabled: false,
   },
@@ -212,22 +216,39 @@ export function App() {
     [ir, api, commitIrChange],
   );
 
+  const applyImportedProfile = useCallback(
+    (profile: ProfileSummary) => {
+      setProfiles((prev) => [
+        ...prev.filter((p) => p.profileId !== profile.profileId),
+        profile,
+      ]);
+      setDefaultProfileId(profile.profileId);
+      if (ir) {
+        commitIrChange({ ...ir, profileId: profile.profileId });
+        if (api?.reclassifyDocument) {
+          void api
+            .reclassifyDocument(ir, profile.profileId)
+            .then((res) => {
+              if (res?.ir) {
+                commitIrChange(res.ir);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+      setStatusTone('ok');
+      setStatusMessage(`已导入规范预设：${profile.displayName}`);
+    },
+    [api, ir, commitIrChange],
+  );
+
   const handleImportProfile = useCallback(async () => {
     if (!api?.importProfile) return;
     setBusyLabel('正在导入自定义规范…');
     try {
       const res = await api.importProfile();
       if (res?.profile) {
-        setProfiles((prev) => [
-          ...prev.filter((p) => p.profileId !== res.profile.profileId),
-          res.profile,
-        ]);
-        setDefaultProfileId(res.profile.profileId);
-        if (ir) {
-          commitIrChange({ ...ir, profileId: res.profile.profileId });
-        }
-        setStatusTone('ok');
-        setStatusMessage(`已导入规范预设：${res.profile.displayName}`);
+        applyImportedProfile(res.profile);
       }
     } catch (err) {
       setStatusTone('error');
@@ -235,7 +256,57 @@ export function App() {
     } finally {
       setBusyLabel(null);
     }
-  }, [api, ir, commitIrChange]);
+  }, [api, applyImportedProfile]);
+
+  const handleImportProfileText = useCallback(
+    async (content: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!api?.importProfileText) {
+        return { ok: false, error: '当前环境不支持粘贴导入规范' };
+      }
+      setBusyLabel('正在校验并导入自定义规范…');
+      try {
+        const res = await api.importProfileText(content);
+        if (res?.profile) {
+          applyImportedProfile(res.profile);
+          return { ok: true };
+        }
+        return { ok: false, error: '未返回规范信息' };
+      } catch (err) {
+        const msg = formatIpcError(err, '导入规范失败');
+        setStatusTone('error');
+        setStatusMessage(msg);
+        return { ok: false, error: msg };
+      } finally {
+        setBusyLabel(null);
+      }
+    },
+    [api, applyImportedProfile],
+  );
+
+  const handleDeleteProfile = useCallback(
+    async (profileId: string) => {
+      if (!api?.deleteProfile) return;
+      setBusyLabel('正在删除自定义规范…');
+      try {
+        await api.deleteProfile(profileId);
+        setProfiles((prev) => prev.filter((p) => p.profileId !== profileId));
+        if (defaultProfileId === profileId) {
+          setDefaultProfileId(DEFAULT_PROFILE_ID);
+        }
+        if (ir && ir.profileId === profileId) {
+          commitIrChange({ ...ir, profileId: DEFAULT_PROFILE_ID });
+        }
+        setStatusTone('ok');
+        setStatusMessage('已删除自定义规范预设');
+      } catch (err) {
+        setStatusTone('error');
+        setStatusMessage(formatIpcError(err, '删除规范失败'));
+      } finally {
+        setBusyLabel(null);
+      }
+    },
+    [api, defaultProfileId, ir, commitIrChange],
+  );
 
   const handleUpdateExportOptions = useCallback(
     (patch: {
@@ -796,9 +867,9 @@ export function App() {
     }
   }
 
-  const activeProfileName =
-    profiles.find((p) => p.profileId === activeProfileId)?.displayName ??
-    '党政机关公文（GB/T 9704-2012）';
+  const activeProfile = profiles.find((p) => p.profileId === activeProfileId);
+  const activeProfileName = activeProfile?.displayName ?? '党政机关公文（GB/T 9704-2012）';
+  const activeStructureMode = activeProfile?.structureMode;
   const hasMissingFonts = Boolean(envInfo && !envInfo.allRequiredFontsInstalled);
 
   return (
@@ -980,6 +1051,7 @@ export function App() {
                 blocks={blocks}
                 activeBlockId={activeBlockId}
                 profileId={activeProfileId}
+                structureMode={activeStructureMode}
                 onJumpToBlock={handleJumpToBlock}
               />
             )}
@@ -1072,6 +1144,7 @@ export function App() {
               ir={ir}
               blocks={blocks}
               activeBlockId={activeBlockId}
+              structureMode={activeStructureMode}
               draftText={draftText}
               busy={Boolean(busyLabel)}
               viewMode={viewMode}
@@ -1190,6 +1263,8 @@ export function App() {
           }
         }}
         onImportProfile={() => void handleImportProfile()}
+        onImportProfileText={handleImportProfileText}
+        onDeleteProfile={(pid) => void handleDeleteProfile(pid)}
       />
 
       {confirmNewOpen && (

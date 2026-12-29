@@ -425,3 +425,170 @@ fn regulation_writing_spec_formats_chapters_sections_articles_items_toc_and_revi
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn custom_profile_ai_fence_persistence_structure_mode_and_delete_roundtrip() {
+    let dir = std::env::temp_dir().join(format!(
+        "duanwen_custom_profile_persist_{}",
+        uuid::Uuid::new_v4()
+    ));
+    let profiles_dir = dir.join("custom-profiles");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let server = DaemonServer::with_profiles_dir(
+        FallbackPlatformWorker,
+        Some(profiles_dir.clone()),
+    );
+
+    // 1. 模拟 AI 回复：带有中文说明文字与 ```json 代码块围栏，且启用 structureMode: "regulation"
+    let ai_reply = r#"已确认全部参数，以下是为您生成的规范配置：
+```json
+{
+  "profileId": "acme-regulation-2026",
+  "displayName": "博云内部制度排版规范",
+  "structureMode": "regulation",
+  "page": {
+    "size": "A4",
+    "marginsCm": { "top": 3.7, "bottom": 3.5, "left": 2.8, "right": 2.6 },
+    "footerDistanceCm": 2.8,
+    "layoutGridMode": "strictDocGrid",
+    "linesPerPage": 22,
+    "charsPerLine": 28,
+    "lineSpacingPt": 29.0
+  },
+  "requiredFonts": ["方正小标宋简体", "仿宋_GB2312", "楷体_GB2312", "黑体", "宋体"],
+  "latinFont": "Times New Roman",
+  "typography": {
+    "main_title": { "font": "方正小标宋简体", "sizePt": 22, "bold": false, "align": "center", "firstLineIndentChars": 0 },
+    "body": { "font": "仿宋_GB2312", "sizePt": 16, "bold": false, "align": "justify", "firstLineIndentChars": 2 },
+    "numbered_point": { "font": "仿宋_GB2312", "sizePt": 16, "bold": false, "align": "justify", "firstLineIndentChars": 2 }
+  },
+  "headingStyles": {
+    "h1": { "font": "黑体", "sizePt": 16, "bold": false, "outlineLvl": 0, "firstLineIndentChars": 0, "align": "center", "spaceBeforeLines": 1.0, "spaceAfterLines": 0.0 },
+    "h2": { "font": "楷体_GB2312", "sizePt": 16, "bold": false, "outlineLvl": 1, "firstLineIndentChars": 0, "align": "center", "spaceBeforeLines": 0.5, "spaceAfterLines": 0.5 },
+    "h3": { "font": "楷体_GB2312", "sizePt": 16, "bold": false, "outlineLvl": null, "firstLineIndentChars": 2, "align": "justify" },
+    "h4": { "font": "仿宋_GB2312", "sizePt": 16, "bold": false, "outlineLvl": null, "firstLineIndentChars": 2, "align": "justify" }
+  },
+  "headerBlockDefaultEnabled": false,
+  "footerStampDefaultEnabled": false,
+  "landscapePageNumberMode": "gbt_rotated_90_margin",
+  "pageNumber": { "font": "宋体", "sizePt": 14, "format": "— {n} —", "mirrorOddEvenOuter": true }
+}
+```
+直接粘贴导入端文即可生效。"#;
+
+    let import_res = send_ndjson(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "profile.import",
+            "params": { "content": ai_reply }
+        })],
+    );
+    assert!(import_res[0].error.is_none(), "{:?}", import_res[0].error);
+    let imported = &import_res[0].result.as_ref().unwrap()["profile"];
+    assert_eq!(imported["profileId"], "acme-regulation-2026");
+    assert_eq!(imported["isBuiltin"], false);
+    assert_eq!(imported["structureMode"], "regulation");
+    assert!(profiles_dir.join("acme-regulation-2026.json").is_file());
+
+    // 2. 不允许覆盖内置规范 ID
+    let overwrite_builtin = ai_reply.replace("acme-regulation-2026", "gbt-9704-2012");
+    let err_res = send_ndjson(
+        &server,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "profile.import",
+            "params": { "content": overwrite_builtin }
+        })],
+    );
+    assert!(err_res[0].error.is_some());
+
+    // 3. 模拟重启进程：重新构造 DaemonServer，自动从目录恢复自定义规范
+    let restarted = DaemonServer::with_profiles_dir(
+        FallbackPlatformWorker,
+        Some(profiles_dir.clone()),
+    );
+    let list_res = send_ndjson(
+        &restarted,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "profile.list",
+            "params": {}
+        })],
+    );
+    let presets = list_res[0].result.as_ref().unwrap()["presets"]
+        .as_array()
+        .unwrap();
+    assert!(presets.iter().any(|p| p["profileId"] == "acme-regulation-2026"
+        && p["isBuiltin"] == false
+        && p["structureMode"] == "regulation"));
+
+    // 4. 使用自定义制度体例规范直接导入正文并导出 DOCX，验证按制度体例识别且条号黑体
+    let ingest_res = send_ndjson(
+        &restarted,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "doc.ingest",
+            "params": {
+                "sourceType": "clipboard",
+                "text": "博云设备运维管理办法\n第一章　总　则\n第一条　为保障公司信息系统安全运行，制定本办法。",
+                "profileId": "acme-regulation-2026"
+            }
+        })],
+    );
+    assert!(ingest_res[0].error.is_none(), "{:?}", ingest_res[0].error);
+    let ir = ingest_res[0].result.as_ref().unwrap()["ir"].clone();
+    assert_eq!(ir["bodyBlocks"][1]["role"], "h1");
+    assert_eq!(ir["bodyBlocks"][2]["role"], "numbered_point");
+
+    let out_docx = dir.join("acme-out.docx");
+    let export_res = send_ndjson(
+        &restarted,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 105,
+            "method": "doc.export",
+            "params": { "ir": ir, "outputPath": out_docx.to_string_lossy() }
+        })],
+    );
+    assert!(export_res[0].error.is_none(), "{:?}", export_res[0].error);
+    let mut zip = ZipArchive::new(File::open(&out_docx).unwrap()).unwrap();
+    let mut doc_xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut doc_xml)
+        .unwrap();
+    assert!(doc_xml.contains(r#"w:eastAsia="黑体" w:cs="Times New Roman"/><w:color w:val="000000"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t xml:space="preserve">第一条</w:t>"#));
+
+    // 5. 内置规范不可删除；自定义规范可删除且磁盘文件同步清除
+    let del_builtin = send_ndjson(
+        &restarted,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 106,
+            "method": "profile.delete",
+            "params": { "profileId": "gbt-9704-2012" }
+        })],
+    );
+    assert!(del_builtin[0].error.is_some());
+
+    let del_custom = send_ndjson(
+        &restarted,
+        &[json!({
+            "jsonrpc": "2.0",
+            "id": 107,
+            "method": "profile.delete",
+            "params": { "profileId": "acme-regulation-2026" }
+        })],
+    );
+    assert!(del_custom[0].error.is_none(), "{:?}", del_custom[0].error);
+    assert_eq!(del_custom[0].result.as_ref().unwrap()["deleted"], true);
+    assert!(!profiles_dir.join("acme-regulation-2026.json").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

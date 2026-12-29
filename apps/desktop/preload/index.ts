@@ -7,6 +7,10 @@ const duanwenApi = {
     ipcRenderer.invoke('duanwen:install-user-fonts', profileId),
   listProfiles: () => ipcRenderer.invoke('duanwen:list-profiles'),
   importProfile: () => ipcRenderer.invoke('duanwen:import-profile'),
+  importProfileText: (content: string) =>
+    ipcRenderer.invoke('duanwen:import-profile-text', content),
+  deleteProfile: (profileId: string) =>
+    ipcRenderer.invoke('duanwen:delete-profile', profileId),
   ingestText: (text: string, allowStripLeadingLayoutIndent = true, profileId?: string) =>
     ipcRenderer.invoke('duanwen:ingest-text', text, allowStripLeadingLayoutIndent, profileId),
   ingestFile: (

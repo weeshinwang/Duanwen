@@ -102,12 +102,27 @@ export const REGULATION_ROLE_LABELS: Record<BlockRole, string> = REGULATION_ROLE
   {} as Record<BlockRole, string>,
 );
 
-export function getRoleGroupsForProfile(profileId?: string): RoleGroup[] {
-  return profileId === REGULATION_PROFILE_ID ? REGULATION_ROLE_GROUPS : ROLE_GROUPS;
+export function isRegulationStructure(profileId?: string, structureMode?: string): boolean {
+  if (structureMode === 'regulation') return true;
+  if (structureMode === 'official') return false;
+  return profileId === REGULATION_PROFILE_ID;
 }
 
-export function getRoleLabelForProfile(role: BlockRole, profileId?: string): string {
-  const map = profileId === REGULATION_PROFILE_ID ? REGULATION_ROLE_LABELS : ROLE_LABELS;
+export function getRoleGroupsForProfile(
+  profileId?: string,
+  structureMode?: string,
+): RoleGroup[] {
+  return isRegulationStructure(profileId, structureMode) ? REGULATION_ROLE_GROUPS : ROLE_GROUPS;
+}
+
+export function getRoleLabelForProfile(
+  role: BlockRole,
+  profileId?: string,
+  structureMode?: string,
+): string {
+  const map = isRegulationStructure(profileId, structureMode)
+    ? REGULATION_ROLE_LABELS
+    : ROLE_LABELS;
   return map[role] ?? '正文';
 }
 
@@ -174,8 +189,9 @@ export function paperClassForRole(
   profileId?: string,
   isTocEntry = false,
   content = '',
+  structureMode?: string,
 ): string {
-  const isReg = profileId === REGULATION_PROFILE_ID;
+  const isReg = isRegulationStructure(profileId, structureMode);
   const isHeaderZone = (r?: BlockRole) =>
     r === 'main_title' || r === 'subtitle' || r === 'author_org' || r === 'doc_date_header';
   const headerTailGap =

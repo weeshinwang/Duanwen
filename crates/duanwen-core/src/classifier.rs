@@ -50,6 +50,16 @@ impl DeterministicClassifier {
             regulation_mode: profile_id == crate::profile::REGULATION_PROFILE_ID,
         }
     }
+
+    pub fn for_profile_spec(
+        profile: &crate::profile::RegulationProfile,
+        allow_strip_leading_layout_indent: bool,
+    ) -> Self {
+        Self {
+            allow_strip_leading_layout_indent,
+            regulation_mode: profile.is_regulation_mode(),
+        }
+    }
 }
 
 pub fn strip_leading_layout_indent(text: &str) -> &str {

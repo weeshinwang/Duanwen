@@ -259,7 +259,7 @@ fn build_document_xml(
             BodyBlock::Text(tb) => {
                 let is_toc_entry = in_toc_zone && tb.role == BlockRole::Body;
                 if tb.role == BlockRole::DocType
-                    && profile.profile_id == crate::profile::REGULATION_PROFILE_ID
+                    && profile.is_regulation_mode()
                     && crate::classifier::is_toc_heading(&tb.content)
                 {
                     in_toc_zone = true;
@@ -717,7 +717,7 @@ fn write_text_paragraph(
     num_counters: &mut [u32; 4],
     is_toc_entry: bool,
 ) -> Result<(), ExportError> {
-    let is_regulation = profile.profile_id == crate::profile::REGULATION_PROFILE_ID;
+    let is_regulation = profile.is_regulation_mode();
     let mut style = resolve_block_style(tb.role, profile);
 
     // 制度目录条目：章顶格、节缩进 2 字，仿宋_GB2312 三号，条目不空行

@@ -24,7 +24,10 @@ export class DaemonSidecarClient {
   private nextId = 1;
   private pending = new Map<number, PendingCall>();
 
-  constructor(private readonly binaryPath: string) {}
+  constructor(
+    private readonly binaryPath: string,
+    private readonly envProvider?: () => Record<string, string>,
+  ) {}
 
   static resolveBinaryPath(): string {
     if (process.env.DUANWEN_DAEMON_PATH) {
@@ -49,9 +52,11 @@ export class DaemonSidecarClient {
     if (this.proc) {
       return;
     }
+    const extraEnv = this.envProvider ? this.envProvider() : {};
     const child = spawn(this.binaryPath, [], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      env: { ...process.env, ...extraEnv },
     });
     this.proc = child;
 

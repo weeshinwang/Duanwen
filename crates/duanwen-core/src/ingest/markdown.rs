@@ -19,12 +19,22 @@ pub fn ingest_markdown_file(
     allow_strip_leading_layout_indent: bool,
     incognito: bool,
 ) -> Result<OfficialDocumentIR, IngestError> {
+    let profile = get_builtin_profile(profile_id.unwrap_or(DEFAULT_PROFILE_ID))?;
+    ingest_markdown_file_with_profile(path, &profile, allow_strip_leading_layout_indent, incognito)
+}
+
+pub fn ingest_markdown_file_with_profile(
+    path: &Path,
+    profile: &crate::profile::RegulationProfile,
+    allow_strip_leading_layout_indent: bool,
+    incognito: bool,
+) -> Result<OfficialDocumentIR, IngestError> {
     let raw = std::fs::read_to_string(path)?;
     let original_file_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    ingest_markdown_str(
+    ingest_markdown_str_with_profile(
         &raw,
         original_file_name,
-        profile_id.unwrap_or(DEFAULT_PROFILE_ID),
+        profile,
         allow_strip_leading_layout_indent,
         incognito,
     )
@@ -38,6 +48,22 @@ pub fn ingest_markdown_str(
     incognito: bool,
 ) -> Result<OfficialDocumentIR, IngestError> {
     let profile = get_builtin_profile(profile_id)?;
+    ingest_markdown_str_with_profile(
+        markdown,
+        original_file_name,
+        &profile,
+        allow_strip_leading_layout_indent,
+        incognito,
+    )
+}
+
+pub fn ingest_markdown_str_with_profile(
+    markdown: &str,
+    original_file_name: Option<String>,
+    profile: &crate::profile::RegulationProfile,
+    allow_strip_leading_layout_indent: bool,
+    incognito: bool,
+) -> Result<OfficialDocumentIR, IngestError> {
     let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
 
     let mut parsed_lines: Vec<(String, Vec<InlineSpan>, Option<u8>)> = Vec::new();
@@ -95,7 +121,7 @@ pub fn ingest_markdown_str(
         })
         .collect();
 
-    let classifier = DeterministicClassifier::for_profile(&profile.profile_id, false);
+    let classifier = DeterministicClassifier::for_profile_spec(profile, false);
     let mut classified = classifier.classify(&hints);
 
     for (block, (_, spans, _)) in classified.blocks.iter_mut().zip(parsed_lines.into_iter()) {
@@ -108,7 +134,7 @@ pub fn ingest_markdown_str(
     Ok(OfficialDocumentIR {
         schema_version: "1.2.0".to_string(),
         doc_id: Uuid::new_v4().to_string(),
-        profile_id: profile.profile_id,
+        profile_id: profile.profile_id.clone(),
         incognito,
         integrity_policy: IntegrityPolicy {
             strict_no_content_mutation: true,

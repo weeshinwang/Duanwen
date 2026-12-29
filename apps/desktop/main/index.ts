@@ -25,11 +25,17 @@ function getAutosaveDraftPath(): string {
   return path.join(getAutosaveDir(), 'latest-draft.gdoc');
 }
 
+function getCustomProfilesDir(): string {
+  return path.join(app.getPath('userData'), 'custom-profiles');
+}
+
 if (shouldDisableHardwareAcceleration(process.env, gpuCrashMarker)) {
   app.disableHardwareAcceleration();
 }
 
-const daemon = new DaemonSidecarClient(DaemonSidecarClient.resolveBinaryPath());
+const daemon = new DaemonSidecarClient(DaemonSidecarClient.resolveBinaryPath(), () => ({
+  DUANWEN_PROFILES_DIR: getCustomProfilesDir(),
+}));
 const devServerUrl = process.env.DUANWEN_DEV_URL;
 
 function registerSecurityHandlers(): void {
@@ -155,6 +161,14 @@ function registerIpcHandlers(): void {
     }
     return daemon.call('profile.import', { filePath: res.filePaths[0] });
   });
+
+  ipcMain.handle('duanwen:import-profile-text', (_event, content: string) =>
+    daemon.call('profile.import', { content }),
+  );
+
+  ipcMain.handle('duanwen:delete-profile', (_event, profileId: string) =>
+    daemon.call('profile.delete', { profileId }),
+  );
 
   ipcMain.handle(
     'duanwen:apply-review-fix',

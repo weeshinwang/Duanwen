@@ -50,6 +50,22 @@ pub fn ingest_docx_file(
     incognito: bool,
 ) -> Result<DocxIngestResult, IngestError> {
     let profile = get_builtin_profile(profile_id.unwrap_or(DEFAULT_PROFILE_ID))?;
+    ingest_docx_file_with_profile(
+        path,
+        session_dir_override,
+        &profile,
+        allow_strip_leading_layout_indent,
+        incognito,
+    )
+}
+
+pub fn ingest_docx_file_with_profile(
+    path: &Path,
+    session_dir_override: Option<PathBuf>,
+    profile: &crate::profile::RegulationProfile,
+    allow_strip_leading_layout_indent: bool,
+    incognito: bool,
+) -> Result<DocxIngestResult, IngestError> {
     let doc_id = Uuid::new_v4().to_string();
     let session_dir = session_dir_override.unwrap_or_else(|| default_session_dir(&doc_id));
     std::fs::create_dir_all(session_dir.join("assets").join("images"))?;
@@ -236,7 +252,7 @@ pub fn ingest_docx_file(
         })
         .collect();
 
-    let classifier = DeterministicClassifier::for_profile(&profile.profile_id, false);
+    let classifier = DeterministicClassifier::for_profile_spec(profile, false);
     let mut classified = classifier.classify(&hints);
     let mut id_remap: HashMap<String, String> = HashMap::new();
     let mut classified_iter = classified.blocks.into_iter();
@@ -284,7 +300,7 @@ pub fn ingest_docx_file(
     let ir = OfficialDocumentIR {
         schema_version: "1.2.0".to_string(),
         doc_id,
-        profile_id: profile.profile_id,
+        profile_id: profile.profile_id.clone(),
         incognito,
         integrity_policy: IntegrityPolicy {
             strict_no_content_mutation: true,

@@ -181,6 +181,8 @@ export interface OfficialDocumentIR {
 export interface ProfileSummary {
   profileId: string;
   displayName: string;
+  isBuiltin?: boolean;
+  structureMode?: 'official' | 'regulation' | string;
   headerBlockDefaultEnabled?: boolean;
   footerStampDefaultEnabled?: boolean;
 }
@@ -254,6 +256,8 @@ export interface DuanwenApi {
   installUserFonts?(profileId?: string): Promise<FontInstallResult | null>;
   listProfiles?(): Promise<{ presets: ProfileSummary[] }>;
   importProfile?(): Promise<{ profile: ProfileSummary } | null>;
+  importProfileText?(content: string): Promise<{ profile: ProfileSummary }>;
+  deleteProfile?(profileId: string): Promise<{ deleted: boolean; profileId: string }>;
   ingestText(
     text: string,
     allowStripLeadingLayoutIndent?: boolean,

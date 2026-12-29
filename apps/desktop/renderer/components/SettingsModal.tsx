@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AI_PROFILE_GENERATION_PROMPT } from '../profilePrompt';
 import type { EnvInspectResult, ProfileSummary } from '../types';
 
 export type SettingsSection = 'general' | 'fonts' | 'profiles' | 'about';
@@ -19,6 +20,8 @@ interface SettingsModalProps {
   onInstallUserFonts: () => void;
   onChangeComEngine: (priority: 'wps_first' | 'office_first') => void;
   onImportProfile: () => void;
+  onImportProfileText?: (content: string) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteProfile?: (profileId: string) => void;
 }
 
 export function SettingsModal({
@@ -37,14 +40,60 @@ export function SettingsModal({
   onInstallUserFonts,
   onChangeComEngine,
   onImportProfile,
+  onImportProfileText,
+  onDeleteProfile,
 }: SettingsModalProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [promptCopied, setPromptCopied] = useState(false);
+  const [pastePanelOpen, setPastePanelOpen] = useState(false);
+  const [pasteContent, setPasteContent] = useState('');
+  const [pasteError, setPasteError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setSection(initialSection);
+      setPromptCopied(false);
+      setPasteError(null);
     }
   }, [open, initialSection]);
+
+  async function handleCopyAiPrompt() {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(AI_PROFILE_GENERATION_PROMPT);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = AI_PROFILE_GENERATION_PROMPT;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setPromptCopied(true);
+      window.setTimeout(() => setPromptCopied(false), 3500);
+    } catch {
+      setPasteError('无法访问系统剪贴板，请检查权限后重试');
+    }
+  }
+
+  async function handleConfirmPasteImport() {
+    const trimmed = pasteContent.trim();
+    if (!trimmed) {
+      setPasteError('请先粘贴 AI 生成的 JSON 或 TOML 规范配置');
+      return;
+    }
+    if (!onImportProfileText) return;
+    setPasteError(null);
+    const res = await onImportProfileText(trimmed);
+    if (res.ok) {
+      setPasteContent('');
+      setPastePanelOpen(false);
+    } else {
+      setPasteError(res.error ?? '导入规范失败，请检查 JSON 格式');
+    }
+  }
 
   if (!open) {
     return null;
@@ -207,33 +256,160 @@ export function SettingsModal({
 
             {section === 'profiles' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#CBD5E1] pb-2">
                   <h3 className="text-sm font-semibold text-[#1E293B]">规范预设管理</h3>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={onImportProfile}
-                    className="rounded bg-[#1E293B] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#334155]"
-                  >
-                    导入自定义规范
-                  </button>
-                </div>
-                <div className="space-y-1.5">
-                  {profiles.map((p) => (
-                    <div
-                      key={p.profileId}
-                      className="flex items-center justify-between rounded border border-[#CBD5E1] bg-[#FAF9F6] px-3 py-2"
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleCopyAiPrompt}
+                      data-testid="copy-ai-profile-prompt-btn"
+                      className="rounded border border-[#B91C1C] bg-white px-2.5 py-1 text-[11px] font-medium text-[#B91C1C] hover:bg-[#B91C1C]/5"
                     >
-                      <span className="font-medium text-[#1E293B]">{p.displayName}</span>
-                      <span className="text-[11px] text-[#64748B]">
-                        {p.profileId === 'gbt-9704-2012'
-                          ? '内置国标'
-                          : p.profileId === 'regulation-writing-spec'
-                            ? '内置规范'
-                            : '自定义'}
-                      </span>
+                      {promptCopied ? '已复制 AI 提示词' : '复制 AI 生成提示词'}
+                    </button>
+                    {onImportProfileText && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setPastePanelOpen((prev) => !prev);
+                          setPasteError(null);
+                        }}
+                        data-testid="toggle-paste-profile-btn"
+                        className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1E293B] hover:bg-[#FAF9F6]"
+                      >
+                        粘贴 JSON 导入
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={onImportProfile}
+                      className="rounded bg-[#1E293B] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#334155]"
+                    >
+                      从文件导入
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded border border-[#CBD5E1] bg-[#FAF9F6] px-3 py-2 text-[11px] leading-5 text-[#475569]">
+                  <span className="font-medium text-[#1E293B]">用 AI 快速制作单位规范：</span>
+                  点击「复制 AI 生成提示词」发给任意 AI 智能体，再附上单位的 Word/PDF 排版规定或截图；若关键参数缺失，AI 会先逐项追问补充，确认后生成 JSON 粘回下方即可永久保存。
+                </div>
+
+                {promptCopied && (
+                  <div
+                    data-testid="ai-prompt-copied-hint"
+                    className="rounded border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-800"
+                  >
+                    已复制规范生成提示词！发给任意 AI 智能体并附上排版要求，完成后点击「粘贴 JSON 导入」即可。
+                  </div>
+                )}
+
+                {pastePanelOpen && (
+                  <div
+                    data-testid="paste-profile-panel"
+                    className="space-y-2 rounded border border-[#CBD5E1] bg-white p-2.5"
+                  >
+                    <label
+                      htmlFor="paste-profile-textarea"
+                      className="block text-[11px] font-medium text-[#1E293B]"
+                    >
+                      粘贴 AI 生成的规范配置（支持直接粘贴含 ```json 代码块的回复）
+                    </label>
+                    <textarea
+                      id="paste-profile-textarea"
+                      aria-label="规范配置 JSON 内容"
+                      rows={6}
+                      value={pasteContent}
+                      onChange={(e) => {
+                        setPasteContent(e.target.value);
+                        if (pasteError) setPasteError(null);
+                      }}
+                      placeholder={'{\n  "profileId": "acme-regulation-2026",\n  "displayName": "XX单位制度编写规范",\n  ...\n}'}
+                      className="w-full rounded border border-[#CBD5E1] bg-[#FAF9F6] p-2 font-mono text-[11px] text-[#1E293B] focus:border-[#1E293B] focus:outline-none"
+                    />
+                    {pasteError && (
+                      <div
+                        data-testid="paste-profile-error"
+                        className="rounded bg-[#B91C1C]/10 px-2.5 py-1.5 text-[11px] text-[#B91C1C]"
+                      >
+                        {pasteError}
+                      </div>
+                    )}
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPastePanelOpen(false);
+                          setPasteError(null);
+                        }}
+                        className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] text-[#334155] hover:bg-[#FAF9F6]"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleConfirmPasteImport}
+                        data-testid="confirm-paste-profile-btn"
+                        className="rounded bg-[#B91C1C] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#991B1B]"
+                      >
+                        校验并导入
+                      </button>
                     </div>
-                  ))}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  {profiles.map((p) => {
+                    const isBuiltin =
+                      p.isBuiltin ??
+                      (p.profileId === 'gbt-9704-2012' ||
+                        p.profileId === 'regulation-writing-spec');
+                    const modeLabel =
+                      p.structureMode === 'regulation' ||
+                      (!p.structureMode && p.profileId === 'regulation-writing-spec')
+                        ? '制度体例'
+                        : '公文体例';
+                    return (
+                      <div
+                        key={p.profileId}
+                        data-testid={`profile-row-${p.profileId}`}
+                        className="flex items-center justify-between gap-2 rounded border border-[#CBD5E1] bg-[#FAF9F6] px-3 py-2"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-medium text-[#1E293B]">
+                            {p.displayName}
+                          </span>
+                          <span className="shrink-0 rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[10px] text-[#475569]">
+                            {modeLabel}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="text-[11px] text-[#64748B]">
+                            {p.profileId === 'gbt-9704-2012'
+                              ? '内置国标'
+                              : isBuiltin
+                                ? '内置规范'
+                                : '自定义'}
+                          </span>
+                          {!isBuiltin && onDeleteProfile && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => onDeleteProfile(p.profileId)}
+                              aria-label={`删除规范 ${p.displayName}`}
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] text-[#B91C1C] hover:border-[#B91C1C] hover:bg-[#B91C1C]/5"
+                            >
+                              删除
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

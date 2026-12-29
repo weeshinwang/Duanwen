@@ -6,6 +6,7 @@ interface RoleCapsuleProps {
   blockId: string;
   role: BlockRole;
   profileId?: string;
+  structureMode?: string;
   isActive: boolean;
   onSelectRole: (role: BlockRole) => void;
 }
@@ -13,8 +14,15 @@ interface RoleCapsuleProps {
 const MENU_ESTIMATED_WIDTH = 284;
 const MENU_ESTIMATED_HEIGHT = 310;
 
-export function RoleCapsule({ blockId, role, profileId, isActive, onSelectRole }: RoleCapsuleProps) {
-  const roleGroups = getRoleGroupsForProfile(profileId);
+export function RoleCapsule({
+  blockId,
+  role,
+  profileId,
+  structureMode,
+  isActive,
+  onSelectRole,
+}: RoleCapsuleProps) {
+  const roleGroups = getRoleGroupsForProfile(profileId, structureMode);
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<'bottom' | 'top'>('bottom');
   const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number }>({
@@ -106,7 +114,7 @@ export function RoleCapsule({ blockId, role, profileId, isActive, onSelectRole }
             : 'border-[#CBD5E1] bg-white text-[#334155] hover:border-[#1E293B]'
         }`}
       >
-        {getRoleLabelForProfile(role, profileId)}
+        {getRoleLabelForProfile(role, profileId, structureMode)}
       </button>
 
       {open && (

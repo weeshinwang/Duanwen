@@ -77,14 +77,25 @@ pub fn ingest_txt_file(
     allow_strip_leading_layout_indent: bool,
     incognito: bool,
 ) -> Result<OfficialDocumentIR, IngestError> {
+    let profile = get_builtin_profile(profile_id.unwrap_or(DEFAULT_PROFILE_ID))?;
+    ingest_txt_file_with_profile(path, &profile, allow_strip_leading_layout_indent, incognito)
+}
+
+pub fn ingest_txt_file_with_profile(
+    path: &Path,
+    profile: &crate::profile::RegulationProfile,
+    allow_strip_leading_layout_indent: bool,
+    incognito: bool,
+) -> Result<OfficialDocumentIR, IngestError> {
     let raw = std::fs::read_to_string(path)?;
     let original_file_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    ingest_plain_text(
+    ingest_plain_text_with_profile(
         &raw,
+        profile,
         PlainTextIngestOptions {
             source_type: SourceType::Txt,
             original_file_name,
-            profile_id: profile_id.unwrap_or(DEFAULT_PROFILE_ID).to_string(),
+            profile_id: profile.profile_id.clone(),
             allow_strip_leading_layout_indent,
             incognito,
         },
@@ -96,6 +107,14 @@ pub fn ingest_plain_text(
     options: PlainTextIngestOptions,
 ) -> Result<OfficialDocumentIR, IngestError> {
     let profile = get_builtin_profile(&options.profile_id)?;
+    ingest_plain_text_with_profile(text, &profile, options)
+}
+
+pub fn ingest_plain_text_with_profile(
+    text: &str,
+    profile: &crate::profile::RegulationProfile,
+    options: PlainTextIngestOptions,
+) -> Result<OfficialDocumentIR, IngestError> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
 
     let raw_paragraphs: Vec<String> = normalized
@@ -138,8 +157,8 @@ pub fn ingest_plain_text(
         })
         .collect();
 
-    let classifier = DeterministicClassifier::for_profile(
-        &profile.profile_id,
+    let classifier = DeterministicClassifier::for_profile_spec(
+        profile,
         options.allow_strip_leading_layout_indent,
     );
     let classified = classifier.classify(&hints);
@@ -148,7 +167,7 @@ pub fn ingest_plain_text(
     Ok(OfficialDocumentIR {
         schema_version: "1.2.0".to_string(),
         doc_id: Uuid::new_v4().to_string(),
-        profile_id: profile.profile_id,
+        profile_id: profile.profile_id.clone(),
         incognito: options.incognito,
         integrity_policy: IntegrityPolicy {
             strict_no_content_mutation: true,

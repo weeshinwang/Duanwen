@@ -4,6 +4,7 @@
     {
       "profileId": "gbt-9704-2012",
       "displayName": "党政机关公文（GB/T 9704-2012）",
+      "structureMode": "official",
       "page": {
         "size": "A4",
         "marginsCm": {
@@ -162,6 +163,7 @@
     {
       "profileId": "regulation-writing-spec",
       "displayName": "制度编写规范",
+      "structureMode": "regulation",
       "page": {
         "size": "A4",
         "marginsCm": {
